@@ -38,7 +38,11 @@ try{
   if(after.projected!==before.projected||after.uploaded!==before.uploaded)throw new Error('Drawing reprocessed retained spectrum rows');
   const fftSize=16384,hopSize=1024,bins=fftSize/2+1;
   const large={...defaultSpectrumSettings,fftSize,hopSize,frequencyScale:'log'};
+  // Exercise tiled uploads even when the actual adapter has larger textures.
+  const getParameter=gl.getParameter.bind(gl);
+  gl.getParameter=parameter=>parameter===gl.MAX_TEXTURE_SIZE?Math.min(8192,getParameter(parameter)):getParameter(parameter);
   gpu.configure(large,width,height);
+  gl.getParameter=getParameter;
   cpu.configure(large,width,height);
   const values=new Float32Array(bins*2);
   // Adjacent bass bins span the sampled center at this narrow test width.
@@ -50,6 +54,19 @@ try{
   if(Math.max(...expectedBass)<=0)throw new Error('Large FFT bass bin did not project');
   for(let x=0;x<width;++x)if(Math.abs(expectedBass[x]-actualBass[x])>2e-5)
    throw new Error('Large FFT logarithmic projection differs between GPU and Canvas');
+  // At this width, the final linear column samples the Nyquist bin.
+  const nyquist={...large,frequencyScale:'linear',sampling:'nearest'};
+  const nyquistWidth=Math.min(8192,getParameter(gl.MAX_TEXTURE_SIZE));
+  gpu.configure(nyquist,nyquistWidth,height);
+  cpu.configure(nyquist,nyquistWidth,height);
+  const highValues=new Float32Array(bins*2);
+  highValues[(bins-1)*2]=1;
+  const high={...bass,sequence:2,nativeFrame:fftSize+hopSize,values:highValues};
+  gpu.upload(high);cpu.upload(high);
+  await finish(gpu);await finish(cpu);
+  const expectedHigh=cpu.readProjected(1),actualHigh=gpu.readProjected(1);
+  if(expectedHigh[nyquistWidth-1]!==1||actualHigh[nyquistWidth-1]!==1)
+   throw new Error('Tiled large FFT upload lost the Nyquist bin');
   gpu.dispose();cpu.dispose();return{adapter,cases,drawsWithoutNewAnalysis:120};
  });
  await writeFile(artifactPath('spectrum-gpu-browser.json'),JSON.stringify(report,null,2));console.log(report);

@@ -15,9 +15,17 @@ void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*vec
 const project=`#version 300 es
 precision highp float;precision highp int;precision highp sampler2DArray;
 uniform sampler2DArray rawData;uniform sampler2D columns;
-uniform int pageHeight,tapCount,difference,smoothMode;uniform int slots[9];uniform float weights[9];
+uniform int pageHeight,rawTiles,tapCount,difference,smoothMode;uniform int slots[9];uniform float weights[9];
 out vec4 outputPower;
-float powerAt(int bin,int slot){vec2 p=texelFetch(rawData,ivec3(bin,slot%pageHeight,slot/pageHeight),0).rg;return difference==1?p.g:p.r;}
+float powerAt(int bin,int slot){
+ ivec3 address=ivec3(bin,slot%pageHeight,slot/pageHeight);
+ if(rawTiles>1){
+  int tileWidth=textureSize(rawData,0).x;
+  address.xy=ivec2(bin%tileWidth,address.y*rawTiles+bin/tileWidth);
+ }
+ vec2 p=texelFetch(rawData,address,0).rg;
+ return difference==1?p.g:p.r;
+}
 void main(){vec4 col=texelFetch(columns,ivec2(int(gl_FragCoord.x),0),0);int low=int(col.r),high=int(col.g);float sum=0.;
  for(int tap=0;tap<9;++tap){if(tap>=tapCount)break;float p=0.;
  if(smoothMode==1&&high-low==2)p=powerAt(low,slots[tap])*col.a+powerAt(low+1,slots[tap])*col.b;
@@ -46,6 +54,7 @@ export class SpectrumRenderer {
  private fence:WebGLSync|null=null;
  private settings!:SpectrumSettings;
  private width=0;private height=0;private pageHeight=0;private capacity=0;private bins=0;
+ private rawTileWidth=0;private rawTiles=1;
  private rows:Row[]=[];private slots:(Row|undefined)[]=[];private pending:number[]=[];
  private serial=0;private revision=0;private epoch=-1;private generation=-1;
  private columns:ReturnType<typeof spectrumColumns>=[];
@@ -107,14 +116,21 @@ export class SpectrumRenderer {
   const output=width!==this.width||height!==this.height;
   const colors=!old||old.palette!==settings.palette||old.difference!==settings.difference;
   const requiredRows=Math.ceil(10.7*32000/settings.hopSize)+16;
-  const maxPageHeight=g?Math.min(2048,g.getParameter(g.MAX_TEXTURE_SIZE)):2048;
+  const bins=settings.fftSize/2+1;
+  const maxTextureSize=g?g.getParameter(g.MAX_TEXTURE_SIZE):Infinity;
+  // Large FFTs can exceed the horizontal texture limit by a single bin.
+  // Keep each frame in its history layer and tile its bins across adjacent rows.
+  const rawTiles=Math.ceil(bins/Math.min(bins,maxTextureSize));
+  const rawTileWidth=Math.ceil(bins/rawTiles);
+  const maxPageHeight=Math.min(2048,Math.floor(maxTextureSize/rawTiles));
   const layers=Math.ceil(requiredRows/maxPageHeight);
-  const page=Math.ceil(requiredRows/layers),cap=page*layers,bins=settings.fftSize/2+1;
-  const bytes=cap*bins*8+cap*width*4+width*height*4+8*1024*1024;
+  const page=Math.ceil(requiredRows/layers),cap=page*layers;
+  const bytes=cap*rawTiles*rawTileWidth*8+cap*width*4+width*height*4+8*1024*1024;
   if(bytes>384*1024*1024)throw new Error('This spectrum configuration exceeds the 384 MiB graphics limit.');
-  if(g&&(width>g.getParameter(g.MAX_TEXTURE_SIZE)||height>g.getParameter(g.MAX_TEXTURE_SIZE)||bins>g.getParameter(g.MAX_TEXTURE_SIZE)))throw new Error('The spectrum dimensions exceed this GPU’s texture limit.');
+  if(width>maxTextureSize||height>maxTextureSize)throw new Error('The spectrum dimensions exceed this GPU’s texture limit.');
   this.settings={...settings};this.width=width;this.height=height;this.pageHeight=page;this.capacity=cap;this.bins=bins;this.counters.bytes=bytes;
-  if(analysis){this.resetRows();if(g)this.texture(0,g.TEXTURE_2D_ARRAY,g.RG32F,bins,page,layers);}
+  this.rawTileWidth=rawTileWidth;this.rawTiles=rawTiles;
+  if(analysis){this.resetRows();if(g)this.texture(0,g.TEXTURE_2D_ARRAY,g.RG32F,rawTileWidth,page*rawTiles,layers);}
   if(projection){
    ++this.revision;this.columns=spectrumColumns(settings,width);this.pending=this.rows.map(r=>r.serial);this.cpuProjected.clear();
    if(g){this.texture(1,g.TEXTURE_2D_ARRAY,g.R32F,width,page,layers);this.texture(2,g.TEXTURE_2D,g.RGBA32F,width,1);
@@ -142,7 +158,14 @@ export class SpectrumRenderer {
   this.slots[slot]=row;if(this.rows.length===this.capacity)this.rows.shift();this.rows.push(row);this.pending.push(serial);
   if(this.pending.length>this.capacity*2)this.pending.splice(0,this.pending.length-this.capacity*2);
   const g=this.gl;
-  if(g){g.bindTexture(g.TEXTURE_2D_ARRAY,this.textures[0]);g.texSubImage3D(g.TEXTURE_2D_ARRAY,0,0,slot%this.pageHeight,Math.floor(slot/this.pageHeight),this.bins,1,1,g.RG,g.FLOAT,frame.values);}
+  if(g){
+   g.bindTexture(g.TEXTURE_2D_ARRAY,this.textures[0]);
+   const baseRow=(slot%this.pageHeight)*this.rawTiles,layer=Math.floor(slot/this.pageHeight);
+   for(let tile=0;tile<this.rawTiles;++tile){
+    const firstBin=tile*this.rawTileWidth,count=Math.min(this.rawTileWidth,this.bins-firstBin);
+    g.texSubImage3D(g.TEXTURE_2D_ARRAY,0,0,baseRow+tile,layer,count,1,1,g.RG,g.FLOAT,frame.values,firstBin*2);
+   }
+  }
   else this.cpuRaw.set(slot,frame.values.slice());
   ++this.counters.uploaded;
  }
@@ -151,7 +174,7 @@ export class SpectrumRenderer {
   const g=this.gl;if(!this.pending.length)return;
   if(g&&this.fence){const status=g.clientWaitSync(this.fence,0,0);if(status===g.TIMEOUT_EXPIRED)return;g.deleteSync(this.fence);this.fence=null;}
   const start=performance.now();let count=0;
-  if(g){const p=this.programs[0];g.useProgram(p);this.bind(0,g.TEXTURE_2D_ARRAY,this.textures[0]);this.bind(1,g.TEXTURE_2D,this.textures[2]);g.uniform1i(this.uniform(p,'rawData'),0);g.uniform1i(this.uniform(p,'columns'),1);g.uniform1i(this.uniform(p,'pageHeight'),this.pageHeight);g.uniform1i(this.uniform(p,'difference'),+this.settings.difference);g.uniform1i(this.uniform(p,'smoothMode'),+(this.settings.sampling==='smooth'));g.bindFramebuffer(g.FRAMEBUFFER,this.framebuffer);}
+  if(g){const p=this.programs[0];g.useProgram(p);this.bind(0,g.TEXTURE_2D_ARRAY,this.textures[0]);this.bind(1,g.TEXTURE_2D,this.textures[2]);g.uniform1i(this.uniform(p,'rawData'),0);g.uniform1i(this.uniform(p,'columns'),1);g.uniform1i(this.uniform(p,'pageHeight'),this.pageHeight);g.uniform1i(this.uniform(p,'rawTiles'),this.rawTiles);g.uniform1i(this.uniform(p,'difference'),+this.settings.difference);g.uniform1i(this.uniform(p,'smoothMode'),+(this.settings.sampling==='smooth'));g.bindFramebuffer(g.FRAMEBUFFER,this.framebuffer);}
   do {
    const serial=this.pending.pop()!,slot=(serial-1)%this.capacity,row=this.slots[slot];if(!row||row.serial!==serial||row.revision===this.revision)continue;
    const index=this.rows.length-1-(this.serial-serial);if(index<0)continue;
