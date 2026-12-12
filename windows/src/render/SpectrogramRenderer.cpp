@@ -73,17 +73,16 @@ struct SpectrogramRenderer::Impl {
         D3D11_TEXTURE2D_DESC d{}; d.Width=w; d.Height=h; d.Format=format; d.MipLevels=d.ArraySize=d.SampleDesc.Count=1; d.BindFlags=flags;
         checkGpu(device->CreateTexture2D(&d,nullptr,&tex)); checkGpu(device->CreateShaderResourceView(tex.Get(),nullptr,&srv));
     }
-    double frequency(double fraction) const { return view.logarithmic?20*std::pow(800.0,fraction):16000*fraction; }
+    double frequency(double fraction) const { return spectrumFrequency(fraction,view.frequencyScale); }
     void configure(const SpectrumView& v,uint64_t e,uint32_t g) {
         if(raw && output && projected && palette && view==v && e==epoch && g==generation) return;
-        if(!v.width || !v.height || v.width>16384 || v.height>16384 || (v.fftSize!=1024 && v.fftSize!=2048 && v.fftSize!=4096) ||
-            (v.hopSize!=64 && v.hopSize!=128 && v.hopSize!=256 && v.hopSize!=512) || v.sampling>2 || v.temporalMs>200 || v.seconds>10 || !v.seconds)
+        if(!v.width || !v.height || v.width>16384 || v.height>16384 || !spc_spectrum_valid_config(v.fftSize,v.hopSize) || v.sampling>2 || v.temporalMs>200 || v.seconds>10 || !v.seconds)
             throw std::runtime_error("Unsupported spectrogram configuration");
         const unsigned cap=static_cast<unsigned>(std::ceil(10.7*32000/v.hopSize))+16, binCount=v.fftSize/2+1;
         const size_t bytes=size_t(cap)*binCount*8+size_t(cap)*v.width*4+size_t(v.width)*v.height*4+8*1024*1024;
         if(bytes>384ull*1024*1024) throw std::runtime_error("Spectrogram configuration exceeds the 384 MiB graphics budget");
         const bool reset=!raw || e!=epoch || g!=generation || v.fftSize!=view.fftSize || v.hopSize!=view.hopSize;
-        const bool horizontal=reset || !projected || v.width!=view.width || v.sampling!=view.sampling || v.logarithmic!=view.logarithmic ||
+        const bool horizontal=reset || !projected || v.width!=view.width || v.sampling!=view.sampling || v.frequencyScale!=view.frequencyScale ||
             v.difference!=view.difference || v.temporal!=view.temporal || v.temporalMs!=view.temporalMs;
         const bool outputChanged=!output || v.width!=view.width || v.height!=view.height;
         const bool paletteChanged=!palette || v.palette!=view.palette || v.difference!=view.difference;

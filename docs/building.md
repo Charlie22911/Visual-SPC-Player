@@ -84,7 +84,7 @@ Screenshots and performance records go into ignored `artifacts/`, or into `SPC_A
 | Check | Coverage |
 | --- | --- |
 | `test:browser` | User-gesture playback, track replacement, navigation, responsive layout, HTTP errors, and offline first playback |
-| `test:data-views` | Activity/Data/Entropy controls, known byte/bit pixels, XOR, entropy values, and saved settings |
+| `test:data-views` | Activity, Data, and Change density controls, known byte/bit pixels, voice colors, XOR, and saved settings |
 | `test:underlay-layout` | Stable plot geometry and inspection with Byte/Bit backgrounds at desktop, tablet, and phone sizes |
 | `test:waterfall-retention` | Live 10-second history and synthetic 240 Hz coverage at each time window |
 | `test:waterfall` | Rendering variants, zoom, selected rates, eviction, standalone playback, and touch interaction |

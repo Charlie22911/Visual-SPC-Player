@@ -103,11 +103,13 @@ export class SpectrumRenderer {
   width=Math.max(1,Math.round(width));height=Math.max(1,Math.round(height));
   const old=this.settings,g=this.gl;
   const analysis=!old||old.fftSize!==settings.fftSize||old.hopSize!==settings.hopSize;
-  const projection=analysis||width!==this.width||old.sampling!==settings.sampling||old.logarithmic!==settings.logarithmic||old.temporal!==settings.temporal||old.temporalMs!==settings.temporalMs||old.difference!==settings.difference;
+  const projection=analysis||width!==this.width||old.sampling!==settings.sampling||old.frequencyScale!==settings.frequencyScale||old.temporal!==settings.temporal||old.temporalMs!==settings.temporalMs||old.difference!==settings.difference;
   const output=width!==this.width||height!==this.height;
   const colors=!old||old.palette!==settings.palette||old.difference!==settings.difference;
-  const page=g?Math.min(2048,g.getParameter(g.MAX_TEXTURE_SIZE)):2048;
-  const layers=Math.ceil((Math.ceil(10.7*32000/settings.hopSize)+16)/page),cap=page*layers,bins=settings.fftSize/2+1;
+  const requiredRows=Math.ceil(10.7*32000/settings.hopSize)+16;
+  const maxPageHeight=g?Math.min(2048,g.getParameter(g.MAX_TEXTURE_SIZE)):2048;
+  const layers=Math.ceil(requiredRows/maxPageHeight);
+  const page=Math.ceil(requiredRows/layers),cap=page*layers,bins=settings.fftSize/2+1;
   const bytes=cap*bins*8+cap*width*4+width*height*4+8*1024*1024;
   if(bytes>384*1024*1024)throw new Error('This spectrum configuration exceeds the 384 MiB graphics limit.');
   if(g&&(width>g.getParameter(g.MAX_TEXTURE_SIZE)||height>g.getParameter(g.MAX_TEXTURE_SIZE)||bins>g.getParameter(g.MAX_TEXTURE_SIZE)))throw new Error('The spectrum dimensions exceed this GPU’s texture limit.');

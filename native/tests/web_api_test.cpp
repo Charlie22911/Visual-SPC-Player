@@ -85,6 +85,35 @@ int main() {
     CHECK(web_spc_copy_aram(ram.data(), ram.size()) == WEB_SPC_OK);
     CHECK(ram[0x1234] == second[kRamOffset + 0x1234]);
 
+    auto traceImage = make_spc(0);
+    constexpr unsigned dsp = kRamOffset + 65536;
+    traceImage[dsp + 0x5d] = 0x10; // Directory at $1000.
+    traceImage[dsp + 0x6d] = 0x40; // Echo at $4000.
+    traceImage[dsp + 0x7d] = 1;
+    traceImage[dsp + 0x4c] = 3; // Two voices share source zero.
+    for (unsigned voice = 0; voice < 2; ++voice) traceImage[dsp + voice * 16 + 3] = 0x10;
+    traceImage[kRamOffset + 0x1000] = traceImage[kRamOffset + 0x1002] = 0;
+    traceImage[kRamOffset + 0x1001] = traceImage[kRamOffset + 0x1003] = 0x30;
+    traceImage[kRamOffset + 0x3000] = 3; // BRR end + loop.
+    CHECK(web_spc_prepare(traceImage.data(), static_cast<uint32_t>(traceImage.size()), 0) == WEB_SPC_OK);
+    web_spc_enable_voice_trace(1);
+    CHECK(web_spc_commit_prepared() == WEB_SPC_OK);
+    CHECK(web_spc_render(samples.data(), 256) == WEB_SPC_OK);
+    std::vector<uint16_t> trace(1024 * 65);
+    const auto words = web_spc_take_voice_trace(trace.data(), static_cast<uint32_t>(trace.size()));
+    CHECK(words != 0 && words % 65 == 0);
+    unsigned voiceMask = 0, echoMask = 0;
+    for (unsigned i = 0; i < words; i += 65) {
+        if (trace[i] == 0x3000 / 64) voiceMask = trace[i+1];
+        if (trace[i] == 0x4000 / 64) echoMask = trace[i+1];
+    }
+    CHECK((voiceMask & 3) == 3);
+    CHECK(echoMask == 0x100);
+    CHECK(web_spc_take_voice_trace(trace.data(), static_cast<uint32_t>(trace.size())) == 0);
+    web_spc_enable_voice_trace(0);
+    CHECK(web_spc_render(samples.data(), 256) == WEB_SPC_OK);
+    CHECK(web_spc_take_voice_trace(trace.data(), static_cast<uint32_t>(trace.size())) == 0);
+
     web_spc_dispose();
     CHECK(web_spc_copy_aram(ram.data(), ram.size()) == WEB_SPC_ERR_NOT_READY);
     return 0;

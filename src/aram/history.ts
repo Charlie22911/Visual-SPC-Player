@@ -5,7 +5,7 @@ export const HISTORY_RECORD_BYTES = SNAPSHOT_BYTES + ACTIVITY_BYTES;
 export type HistoryRecord = {
   id: number; generation: number; requestId: number; sequence: number;
   audibleFrame: number; nativeFrame: number; intervalStartFrame: number | null;
-  previousId: number | null; continuous: boolean; payload: Uint8Array; combinedActivity: Uint8Array;
+  previousId: number | null; continuous: boolean; payload: Uint8Array; combinedActivity: Uint8Array; voiceTrace?: Uint16Array;
 };
 
 type HistoryStorage = Pick<HistoryRecord, 'payload' | 'combinedActivity'>;
@@ -20,14 +20,16 @@ export class MemoryHistory {
   private discontinuity = -1;
   private newest: HistoryRecord | null = null;
   private readonly capacity: number;
+  private voiceTraceBytes = 0;
   error = '';
   constructor(capacity?: number) {
     this.capacity = capacity === undefined ? Infinity : Math.max(2, Math.floor(capacity));
   }
   get count() { return this.byId.size; }
-  get payloadBytes() { return (this.byId.size + this.reusable.length) * HISTORY_RECORD_BYTES; }
+  get payloadBytes() { return (this.byId.size + this.reusable.length) * HISTORY_RECORD_BYTES + this.voiceTraceBytes; }
   reset(generation: number) {
     this.byId.clear(); this.reusable = []; this.newest = null;
+    this.voiceTraceBytes = 0;
     this.generation = generation; this.sequence = -1; this.discontinuity = -1; this.error = '';
   }
   latest() { return this.newest; }
@@ -38,6 +40,7 @@ export class MemoryHistory {
   }
   private evict(record: HistoryRecord) {
     this.byId.delete(record.id);
+    this.voiceTraceBytes -= record.voiceTrace?.byteLength ?? 0;
     // Keep a small reserve for fractional cadence jitter; release excess buffers
     // when the capture rate falls rather than holding its peak allocation forever.
     if (this.reusable.length < 2) this.reusable.push({ payload: record.payload, combinedActivity: record.combinedActivity });
@@ -69,6 +72,9 @@ export class MemoryHistory {
     const previous = this.newest;
     const continuous = previous !== null && previous.requestId === snapshot.requestId && this.discontinuity === discontinuities && snapshot.audibleFrame - previous.audibleFrame <= 8000;
     this.trim(snapshot.audibleFrame);
+    while (this.byId.size > 1 && this.voiceTraceBytes + (snapshot.voiceTrace?.byteLength ?? 0) > 64 * 1024 * 1024) {
+      this.evict(this.byId.values().next().value!);
+    }
     let slot = this.reusable.pop();
     if (!slot) {
       try {
@@ -84,9 +90,11 @@ export class MemoryHistory {
       id: this.nextId++, generation: snapshot.generation, requestId: snapshot.requestId, sequence: snapshot.sequence,
       audibleFrame: snapshot.audibleFrame, nativeFrame, intervalStartFrame: continuous ? previous!.audibleFrame : null,
       previousId: continuous ? previous!.id : null, continuous, payload: slot.payload, combinedActivity: slot.combinedActivity,
+      voiceTrace: snapshot.voiceTrace,
     };
     record.payload.set(new Uint8Array(snapshot.payload));
     record.combinedActivity.set(snapshot.combinedActivity ?? new Uint8Array(snapshot.payload, ARAM_BYTES, ACTIVITY_BYTES));
+    this.voiceTraceBytes += record.voiceTrace?.byteLength ?? 0;
     this.byId.set(record.id, record); this.newest = record;
     this.discontinuity = discontinuities;
     return true;

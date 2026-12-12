@@ -16,6 +16,7 @@ constexpr std::size_t kActivityMapBytes = 8192;
 software_spc_backend_t *active = nullptr;
 software_spc_backend_t *staging = nullptr;
 bool staging_prepared = false;
+bool voice_trace_enabled = false;
 std::uint32_t generation = 0;
 std::uint32_t sequence = 0;
 std::array<std::uint8_t, kActivityMapBytes> activity_read{};
@@ -64,7 +65,9 @@ int web_spc_prepare(const std::uint8_t *image, std::uint32_t bytes, int clear_ec
 int web_spc_commit_prepared(void) {
     if (!ready() || !staging_prepared) return WEB_SPC_ERR_NOT_READY;
     software_spc_set_aram_visualizer(active, nullptr, nullptr, nullptr);
+    software_spc_enable_voice_trace(active, false);
     std::swap(active, staging);
+    software_spc_enable_voice_trace(active, voice_trace_enabled);
     reset_activity();
     software_spc_set_aram_visualizer(active, activity_read.data(), activity_write.data(),
                                      activity_execute.data());
@@ -86,6 +89,15 @@ int web_spc_copy_aram(std::uint8_t *out, std::uint32_t capacity) {
     if (out == nullptr) return WEB_SPC_ERR_ARGUMENT;
     if (capacity < WEB_SPC_ARAM_BYTES) return WEB_SPC_ERR_CAPACITY;
     return software_spc_capture_aram(active, out, capacity) ? WEB_SPC_OK : WEB_SPC_ERR_BACKEND;
+}
+
+void web_spc_enable_voice_trace(int enabled) {
+    voice_trace_enabled = enabled != 0;
+    software_spc_enable_voice_trace(active, voice_trace_enabled);
+}
+
+std::uint32_t web_spc_take_voice_trace(std::uint16_t *out, std::uint32_t capacity) {
+    return static_cast<std::uint32_t>(software_spc_take_voice_trace(active, out, capacity));
 }
 
 int web_spc_take_activity(std::uint8_t *out, std::uint32_t capacity) {
@@ -128,5 +140,6 @@ void web_spc_dispose(void) {
     staging_prepared = false;
     generation = 0;
     sequence = 0;
+    voice_trace_enabled = false;
     reset_activity();
 }

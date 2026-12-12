@@ -117,7 +117,7 @@ SpectrumReferenceConfig referenceConfig(const SpectrumView& view, double frame, 
     config.fftSize = view.fftSize; config.hopSize = view.hopSize;
     config.sampling = view.sampling; config.temporal = view.temporal;
     config.temporalMs = view.temporalMs; config.seconds = view.seconds;
-    config.logarithmic = view.logarithmic; config.difference = view.difference;
+    config.frequencyScale = view.frequencyScale; config.difference = view.difference;
     config.floorDb = view.floorDb; config.ceilingDb = view.ceilingDb;
     config.palette = view.palette; config.mediaFrame = frame; config.generation = generation;
     return config;
@@ -254,16 +254,16 @@ void parityMatrix(D3DDevice& device) {
     uploadRows(renderer, rows, view.fftSize, view.hopSize);
     unsigned cases = 0;
     for (unsigned sampling = 0; sampling < 3; ++sampling)
-    for (bool logarithmic : {false, true})
+    for (auto scale : {SpectrumFrequencyScale::Linear, SpectrumFrequencyScale::Mel, SpectrumFrequencyScale::Log})
     for (unsigned temporalMs : {0u, 1u, 25u, 200u})
     for (bool difference : {false, true})
     for (unsigned palette = 0; palette < 3; ++palette) {
-        view.sampling = sampling; view.logarithmic = logarithmic;
+        view.sampling = sampling; view.frequencyScale = scale;
         view.temporal = temporalMs != 0; view.temporalMs = temporalMs ? temporalMs : 25;
         view.difference = difference; view.palette = palette;
         renderer.configure(view, Epoch, Generation);
         const std::string label = "matrix mode=" + std::to_string(sampling) +
-            " log=" + std::to_string(logarithmic) + " temporal=" + std::to_string(temporalMs) +
+            " log=" + std::to_string(static_cast<int>(scale)) + " temporal=" + std::to_string(temporalMs) +
             " difference=" + std::to_string(difference) + " palette=" + std::to_string(palette);
         if (palette == 0) compareProjected(device, renderer, rows, view, label);
         compare(device, renderer, rows, view, static_cast<double>(rows.back().nativeFrame) + 83.25, label);
@@ -272,11 +272,24 @@ void parityMatrix(D3DDevice& device) {
     std::printf("Spectrum CPU/GPU matrix: %u cases\n", cases);
 }
 
+void largeFft(D3DDevice& device) {
+    auto view = smallView();
+    view.fftSize = 16384; view.hopSize = 1024; view.frequencyScale = SpectrumFrequencyScale::Log; view.sampling = 1;
+    SpectrogramRenderer renderer(device.device.Get(), device.context.Get());
+    renderer.configure(view, Epoch, Generation);
+    std::deque<SpectrumRow> rows;
+    for (unsigned row = 0; row < 20; ++row)
+        rows.push_back(referenceRow(synthetic(row, view.fftSize, view.hopSize)));
+    uploadRows(renderer, rows, view.fftSize, view.hopSize);
+    compareProjected(device, renderer, rows, view, "16384 FFT");
+    compare(device, renderer, rows, view, static_cast<double>(rows.back().nativeFrame), "16384 FFT");
+}
+
 void precisionAndEdges(D3DDevice& device) {
     // One bin per pixel, including DC and Nyquist. Dark bins immediately after
     // 0 dBFS bins must survive positive linear-power sampling at -120 dBFS.
     auto view = smallView();
-    view.width = 513; view.height = 7; view.logarithmic = false;
+    view.width = 513; view.height = 7; view.frequencyScale = SpectrumFrequencyScale::Linear;
     view.temporal = false; view.palette = 2;
     std::deque<SpectrumRow> rows;
     for (unsigned row = 0; row < 40; ++row) rows.push_back(referenceRow(synthetic(row)));
@@ -293,7 +306,7 @@ void precisionAndEdges(D3DDevice& device) {
     // and a one-pixel-high Area reduction use the oracle's exact membership.
     for (const unsigned width : {1u, 19u, 517u}) for (const unsigned height : {1u, 19u}) {
         view.width = width; view.height = height; view.sampling = 2; view.temporal = true;
-        view.temporalMs = 200; view.logarithmic = width != 517;
+        view.temporalMs = 200; view.frequencyScale = width != 517 ? SpectrumFrequencyScale::Log : SpectrumFrequencyScale::Linear;
         renderer.configure(view, Epoch, Generation);
         compareProjected(device, renderer, rows, view, "area-boundaries " + std::to_string(width) + "x" + std::to_string(height));
         compare(device, renderer, rows, view, static_cast<double>(rows.back().nativeFrame) + 0.125,
@@ -387,14 +400,14 @@ void ringWrapAndRevision(D3DDevice& device) {
             // Superseded work must not project a subsequently reused raw slot.
             view.width = 13; renderer.configure(view, Epoch, Generation);
             renderer.update(0);
-            view.width = 11; view.logarithmic = false;
+            view.width = 11; view.frequencyScale = SpectrumFrequencyScale::Linear;
             renderer.configure(view, Epoch, Generation);
         }
     }
     const double frame = static_cast<double>(rows.back().nativeFrame) + 0.5;
     compare(device, renderer, rows, view, frame, "ring wrap/revision/gap");
     for (const unsigned width : {17u, 7u, 31u}) {
-        view.width = width; view.difference = !view.difference; view.logarithmic = !view.logarithmic;
+        view.width = width; view.difference = !view.difference; view.frequencyScale = view.frequencyScale==SpectrumFrequencyScale::Log?SpectrumFrequencyScale::Linear:SpectrumFrequencyScale::Log;
         renderer.configure(view, Epoch, Generation);
         compare(device, renderer, rows, view, frame, "wrapped reprojection width=" + std::to_string(width));
     }
@@ -450,7 +463,7 @@ std::string benchmarkResolution(D3DDevice& device, unsigned width, unsigned heig
     view.width = width; view.height = height; view.seconds = 10;
     view.fftSize = stress ? 4096 : 2048; view.hopSize = stress ? 64 : 256;
     view.sampling = 2; view.temporal = true; view.temporalMs = stress ? 200 : 25;
-    view.logarithmic = true; view.floorDb = -120;
+    view.frequencyScale = SpectrumFrequencyScale::Log; view.floorDb = -120;
     SpectrogramRenderer renderer(device.device.Get(), device.context.Get());
     renderer.configure(view, Epoch, Generation);
     const unsigned rows = (32000u * 102u / 10u + view.hopSize - 1) / view.hopSize;
@@ -549,6 +562,7 @@ int main(int argc, char** argv) {
         if (!benchmarkOnly) {
             parityMatrix(device);
             precisionAndEdges(device);
+            largeFft(device);
             lifecycleAndGaps(device);
             ringWrapAndRevision(device);
             std::puts("Spectrum GPU parity and lifecycle checks passed");

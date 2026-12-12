@@ -17,7 +17,7 @@ struct SpectrumWorker::Impl {
         uint64_t activation = 1;
     } requested;
     SpectrumQueue& input;
-    // Approximately 2 MiB: never place the result ring on the UI stack.
+    // Preallocated result payloads belong on the heap.
     std::unique_ptr<SpectrumResultQueue> output = std::make_unique<SpectrumResultQueue>();
     std::mutex commandMutex;
     std::condition_variable commandChanged;
@@ -121,9 +121,7 @@ struct SpectrumWorker::Impl {
 SpectrumWorker::SpectrumWorker(SpectrumQueue& input,bool enabled) : impl_(std::make_unique<Impl>(input,enabled)) {}
 SpectrumWorker::~SpectrumWorker() = default;
 uint64_t SpectrumWorker::configure(unsigned fftSize, unsigned hopSize) {
-    if ((fftSize != 1024 && fftSize != 2048 && fftSize != 4096) ||
-        (hopSize != 64 && hopSize != 128 && hopSize != 256 && hopSize != 512) ||
-        hopSize > fftSize) return 0;
+    if (!spc_spectrum_valid_config(fftSize, hopSize)) return 0;
     uint64_t epoch;
     {
         std::lock_guard lock(impl_->commandMutex);

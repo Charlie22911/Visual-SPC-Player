@@ -150,7 +150,7 @@ void convert(const Endpoint& endpoint, BYTE* output, const float* left, const fl
 }
 }
 struct AudioEngine::Impl {
-    enum class Kind { Replace, Play, Volume, Rate };
+    enum class Kind { Replace, Play, Volume, Rate, VoiceTrace };
     struct Command { Kind kind; spc_native_instance* instance = nullptr; uint32_t first = 0, second = 0; float value = 0; };
     std::unique_ptr<CaptureQueue> captures = std::make_unique<CaptureQueue>();
     std::unique_ptr<SpectrumQueue> spectrum = std::make_unique<SpectrumQueue>();
@@ -199,6 +199,7 @@ struct AudioEngine::Impl {
             switch (command->kind) {
             case Kind::Play: wantedPlaying = command->first != 0; source.setPlaying(wantedPlaying); break;
             case Kind::Volume: source.setVolume(command->value); break;
+            case Kind::VoiceTrace: source.setVoiceTrace(command->first != 0); break;
             case Kind::Rate: source.setCaptureRate(command->first, command->second); break;
             default: break;
             }
@@ -305,6 +306,7 @@ bool AudioEngine::setVolume(float volume) {
     return std::isfinite(volume) && volume >= 0 && volume <= 1 &&
         impl_->push({Impl::Kind::Volume, nullptr, 0, 0, volume});
 }
+bool AudioEngine::setVoiceTrace(bool enabled) { return impl_->push({Impl::Kind::VoiceTrace, nullptr, enabled ? 1u : 0u}); }
 bool AudioEngine::setCaptureRate(uint32_t n, uint32_t d) {
     return n && d && n <= 32000ull * d && impl_->push({Impl::Kind::Rate, nullptr, n, d});
 }

@@ -2,12 +2,15 @@ import { ARAM_MEASUREMENTS, type AramMeasurement, type DataUnit, type AramGeomet
 import type { PalettePreset } from './aram/palettes';
 import { defaultSpectrumSettings, normalizeSpectrumSettings, type SpectrumSettings } from './spectrum/settings';
 
+import { availableSpectrumHops, spectrumFftSizes, spectrumFrequencyScales, type SpectrumFftSize } from './spectrum/types';
+
 export type VisualizerRate = 30 | 60 | 'display';
 export type DisplaySampling = 'nearest' | 'smooth' | 'area';
 
 export type AppSettings = {
   mode: AramMeasurement;
   activityUnit: DataUnit;
+  activityColor?: 'access' | 'voice';
   dataUnit: DataUnit;
   dataXor: boolean;
   entropyUnit: DataUnit;
@@ -37,6 +40,7 @@ type SettingsFile = {
 export const defaultSettings: AppSettings = {
   mode: 'activity',
   activityUnit: 'byte',
+  activityColor: 'access',
   dataUnit: 'byte', dataXor: false, entropyUnit: 'byte',
   geometry: 'map',
   waterfallSeconds: 5,
@@ -57,7 +61,7 @@ export const defaultSettings: AppSettings = {
 const modes: readonly string[] = ARAM_MEASUREMENTS;
 const legacyModes = ['activity', 'bytes', 'bits', 'xor', 'entropy'] as const;
 const legacySelection = (mode: string | null) => ({
-  mode: mode === 'bytes' || mode === 'bits' || mode === 'xor' ? 'data' as const : modes.includes(mode ?? '') ? mode as AramMeasurement : 'activity' as const,
+  mode: mode === 'entropy' ? 'density' as const : mode === 'bytes' || mode === 'bits' || mode === 'xor' ? 'data' as const : modes.includes(mode ?? '') ? mode as AramMeasurement : 'activity' as const,
   dataUnit: mode === 'bits' ? 'bit' as const : 'byte' as const,
   dataXor: mode === 'xor', entropyUnit: 'byte' as const,
 });
@@ -76,7 +80,7 @@ const nativeSpectrum = (value: Record<string, unknown>): SpectrumSettings => nor
   sampling: samplingModes[value.spectrumSampling as number],
   fftSize: value.spectrumFft, hopSize: value.spectrumHop, seconds: value.spectrumSeconds,
   temporalMs: value.spectrumTemporalMs, temporal: value.spectrumTemporal,
-  difference: value.spectrumDifference, logarithmic: value.spectrumLog,
+  difference: value.spectrumDifference, logarithmic: value.spectrumLog, frequencyScale: value.spectrumFrequencyScale,
   floorDb: value.spectrumFloor, ceilingDb: value.spectrumCeiling,
 });
 const storedSampling = (value: string | null): DisplaySampling => value === 'smooth' || value === 'area' ? value : 'nearest';
@@ -120,6 +124,7 @@ export const loadStoredSettings = (): { settings: AppSettings; warning?: string 
     return {
       settings: {
         ...legacySelection(rawMode),
+        activityColor: storage.getItem('spc-activity-color') === 'voice' ? 'voice' : 'access',
         activityUnit: storage.getItem('spc-activity-unit') === 'bit' ? 'bit' : 'byte',
         dataUnit: legacyData ? legacySelection(rawMode).dataUnit : storage.getItem('spc-data-unit') === 'bit' ? 'bit' : 'byte',
         dataXor: legacyData ? legacySelection(rawMode).dataXor : storage.getItem('spc-data-xor') === 'on',
@@ -161,6 +166,7 @@ export const saveStoredSettings = (settings: AppSettings) => {
     storage.setItem('spc-activity-unit', settings.activityUnit);
     storage.setItem('spc-data-unit', settings.dataUnit);
     storage.setItem('spc-data-xor', settings.dataXor ? 'on' : 'off');
+    storage.setItem('spc-activity-color', settings.activityColor ?? 'access');
     storage.setItem('spc-entropy-unit', settings.entropyUnit);
     storage.setItem('spc-geometry', settings.geometry);
     storage.setItem('spc-waterfall-seconds', String(settings.waterfallSeconds));
@@ -211,18 +217,20 @@ export const parseSettingsFile = (text: string): AppSettings => {
     || (native.waterfallTemporal !== undefined && typeof native.waterfallTemporal !== 'boolean')
     || !optionalNumber('waterfallTemporalMs', 10, 200, true)
     || !optionalChoice('spectrumRenderer', ['auto', 'webgl', 'canvas']) || !optionalChoice('spectrumReuseRows', [true, false])
+    || !optionalChoice('spectrumFrequencyScale', spectrumFrequencyScales)
     || !optionalChoice('spectrumPreset', [0, 1, 2, 3, 4]) || !optionalChoice('spectrumPalette', [0, 1, 2])
-    || !optionalChoice('spectrumSampling', [0, 1, 2]) || !optionalChoice('spectrumFft', [1024, 2048, 4096])
-    || !optionalChoice('spectrumHop', [64, 128, 256, 512]) || !optionalChoice('spectrumSeconds', [2, 5, 10])
+    || !optionalChoice('spectrumSampling', [0, 1, 2]) || !optionalChoice('spectrumFft', spectrumFftSizes)
+    || !optionalChoice('spectrumHop', availableSpectrumHops((native.spectrumFft ?? defaultSpectrumSettings.fftSize) as SpectrumFftSize)) || !optionalChoice('spectrumSeconds', [2, 5, 10])
     || !optionalNumber('spectrumTemporalMs', 0, 200, true) || !optionalNumber('spectrumFloor', -120, -30)
     || !optionalNumber('spectrumCeiling', -30, 0)
     || ['spectrumDifference', 'spectrumLog', 'spectrumTemporal', 'spectrogram'].some(key => native[key] !== undefined && typeof native[key] !== 'boolean')) {
     throw new Error('The settings file contains an invalid value.');
   }
-  const supportedModes: readonly string[] = parsed.version === 1 ? ['activity', 'bytes', 'bits'] : parsed.version === 2 ? legacyModes : modes;
+  const supportedModes: readonly string[] = parsed.version === 1 ? ['activity', 'bytes', 'bits'] : parsed.version === 2 ? legacyModes : [...modes, 'entropy'];
   if (!supportedModes.includes(settings.mode as string)
     || (parsed.version !== 1 && (!(settings.geometry === 'map' || settings.geometry === 'waterfall') || ![2, 5, 10].includes(settings.waterfallSeconds as number)))
     || (parsed.version === 3 && (!(settings.dataUnit === 'byte' || settings.dataUnit === 'bit') || typeof settings.dataXor !== 'boolean' || !(settings.entropyUnit === 'byte' || settings.entropyUnit === 'bit')))
+    || (settings.activityColor !== undefined && !['access', 'voice'].includes(settings.activityColor as string))
     || (parsed.version === 3 && settings.activityUnit !== undefined && settings.activityUnit !== 'byte' && settings.activityUnit !== 'bit')
     || !(settings.visualizerRate === 30 || settings.visualizerRate === 60 || settings.visualizerRate === 'display')
     || !palettes.includes(settings.palette as PalettePreset)
@@ -241,8 +249,9 @@ export const parseSettingsFile = (text: string): AppSettings => {
   }
 
   return {
+    activityColor: settings.activityColor === 'voice' ? 'voice' : 'access',
     activityUnit: parsed.version === 3 && settings.activityUnit === 'bit' ? 'bit' : 'byte',
-    ...(parsed.version === 3 ? { mode: settings.mode as AramMeasurement, dataUnit: settings.dataUnit as DataUnit, dataXor: settings.dataXor as boolean, entropyUnit: settings.entropyUnit as DataUnit } : legacySelection(settings.mode as string)),
+    ...(parsed.version === 3 ? { mode: (settings.mode === 'entropy' ? 'density' : settings.mode) as AramMeasurement, dataUnit: settings.dataUnit as DataUnit, dataXor: settings.dataXor as boolean, entropyUnit: settings.entropyUnit as DataUnit } : legacySelection(settings.mode as string)),
     geometry: parsed.version === 1 ? 'map' : settings.geometry as AramGeometry,
     waterfallSeconds: parsed.version === 1 ? 5 : settings.waterfallSeconds as WaterfallSeconds,
     mapSampling: (native.mapSampling ?? defaultSettings.mapSampling) as DisplaySampling,
@@ -271,7 +280,7 @@ export const serializeSettingsFile = (settings: AppSettings) => {
       spectrumPreset: spectrumPresets.indexOf(spectrum.preset), spectrumPalette: spectrumPalettes.indexOf(spectrum.palette),
       spectrumSampling: samplingModes.indexOf(spectrum.sampling), spectrumFft: spectrum.fftSize,
       spectrumHop: spectrum.hopSize, spectrumSeconds: spectrum.seconds, spectrumTemporalMs: spectrum.temporalMs,
-      spectrumTemporal: spectrum.temporal, spectrumDifference: spectrum.difference, spectrumLog: spectrum.logarithmic,
+      spectrumTemporal: spectrum.temporal, spectrumDifference: spectrum.difference, spectrumLog: spectrum.frequencyScale === 'log', spectrumFrequencyScale: spectrum.frequencyScale,
       spectrumFloor: spectrum.floorDb, spectrumCeiling: spectrum.ceilingDb,
     },
   } satisfies SettingsFile, null, 2) + '\n';

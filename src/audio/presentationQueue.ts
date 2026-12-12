@@ -1,5 +1,7 @@
 import { ACTIVITY_BYTES, ARAM_BYTES, type Snapshot } from './protocol';
 
+import { mergeVoiceTraces } from '../aram/voiceTrace';
+
 // Audio callbacks can arrive in bursts. Keep their intermediate states and
 // present them using the audio timeline, one display frame behind arrival.
 export class PresentationQueue {
@@ -78,6 +80,9 @@ export class PresentationQueue {
       }
       this.combined += count - 1;
       next.combinedActivity = activity;
+      if (next.voiceTrace) {
+        next.voiceTrace = mergeVoiceTraces(this.pending.slice(0, count).map(snapshot => snapshot.voiceTrace)) ?? next.voiceTrace;
+      }
     }
     this.pending.splice(0, count);
     return next;

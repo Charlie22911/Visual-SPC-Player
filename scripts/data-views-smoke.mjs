@@ -4,7 +4,7 @@ import { artifactPath, browserLaunchOptions } from './browser-environment.mjs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { selectMemoryView, setLibraryOpen, installMemoryTools, readMemoryCanvas, mapCellPoint } from './browser-view-helpers.mjs';
+import { selectMemoryView, setLibraryOpen, installMemoryTools, readMemoryCanvas } from './browser-view-helpers.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch(browserLaunchOptions);
 const image = new Uint8Array(0x10180);
@@ -19,10 +19,17 @@ const inject = (page, fixture) => page.evaluate(fixture => {
   const { stream, history } = window.memoryRuntime();
   const snapshot = { ...stream.latest, payload: stream.latest.payload.slice(0), combinedActivity: new Uint8Array(24576) };
   const ram = new Uint8Array(snapshot.payload, 0, 65536), state = new DataView(snapshot.payload, 65536 + 24576);
-  if (fixture === 'activity') snapshot.combinedActivity.fill(255, 0, 8192);
+  if (fixture === 'activity' || fixture === 'voice') snapshot.combinedActivity.fill(255, 0, 8192);
+  if (fixture === 'voice') {
+    snapshot.voiceTrace = new Uint16Array(1024 * 65);
+    for (let page = 0; page < 1024; ++page) {
+      snapshot.voiceTrace[page * 65] = page;
+      snapshot.voiceTrace.fill(5, page * 65 + 1, (page + 1) * 65);
+    }
+  }
   history.reset(snapshot.generation);
   for (let i = 0; i <= 301; i++) {
-    if (fixture === 'activity') ram.fill(0x80);
+    if (fixture === 'activity' || fixture === 'voice') ram.fill(0x80);
     else if (fixture === 'xor') ram.fill(i & 1 ? 0x8f : 0x80);
     else for (let a = 0; a < ram.length; a++) ram[a] = a & 1;
     snapshot.sequence = i; snapshot.audibleFrame = i * 32000 / 30;
@@ -58,14 +65,14 @@ try {
     const page = await browser.newPage({ viewport: { width: c.width, height: c.height }, deviceScaleFactor: c.dpr, hasTouch: c.width < 720 });
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(c.local ? pathToFileURL(resolve('Visual-SPC-Player.html')).href : process.env.SPC_PREVIEW_URL || 'http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
-    assert.deepEqual(await page.getByLabel('Memory measurement').locator('option').allTextContents(), ['Activity', 'Data', 'Entropy']);
+    assert.deepEqual(await page.getByLabel('Memory measurement').locator('option').allTextContents(), ['Activity', 'Data', 'Change density']);
     await page.locator('input[accept=".spc"]').setInputFiles({ name: 'data-controls.spc', mimeType: 'application/octet-stream', buffer: Buffer.from(image) });
     await page.locator('.track-list button').first().click();
     await setLibraryOpen(page, false);
     await page.getByRole('button', { name: 'Pause', exact: true }).waitFor(); await page.waitForTimeout(200);
     await page.getByRole('button', { name: 'Pause', exact: true }).click(); await page.waitForTimeout(100);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.locator('.setting-row select').selectOption('grayscale');
+    await page.locator('.setting-row select').filter({ has: page.getByRole('option', { name: 'Grayscale', exact: true }) }).selectOption('grayscale');
     await page.getByRole('button', { name: 'ARAM', exact: true }).click();
     await installMemoryTools(page);
     const captured = await inject(page, 'xor');
@@ -94,26 +101,12 @@ try {
     assert.deepEqual(await page.evaluate(() => ({ count: window.memoryRuntime().history.count, requestId: window.memoryRuntime().stream.latest.requestId })), captured,
       'Presentation controls preserve retained captures and the emulator request');
 
-    await inject(page, 'entropy');
-    await selectMemoryView(page, 'entropy'); await ready(page);
-    assert.deepEqual(await waterfallPixel(page), [32, 32, 32, 255]); // 1 of 8 bits/byte
-    assert.match(await inspect(page, 8.5, 20.5), /1\.000 bits\/byte/);
-    await selectMemoryView(page, 'entropy-bits'); await page.getByRole('button', { name: '1:1', exact: true }).click(); await ready(page);
-    assert.deepEqual(await waterfallPixel(page, 0), black);
-    assert.deepEqual(await waterfallPixel(page, 7), white);
-    assert.match(await inspect(page, 8 * 8 + 7.5, 20.5), /Bit 0: 1\.000 bits/);
-    if (process.env.SPC_ARTIFACT_DIR) await page.screenshot({ path: artifactPath(`entropy-bits-${c.name}.png`) });
+    await selectMemoryView(page, 'density'); await ready(page);
+    assert.deepEqual(await waterfallPixel(page), white);
+    assert.match(await inspect(page, 8.5, 20.5), /100\.0% of bytes changed/);
     await page.getByRole('button', { name: 'Map', exact: true }).click();
     await page.getByRole('button', { name: 'Fit', exact: true }).click(); await settle(page);
-    assert.deepEqual(await mapPixel(page, 400, 200), black);
-    assert.deepEqual(await mapPixel(page, 403, 201), white);
-    // Convert the logical tile into the fitted viewport's pointer coordinates.
-    const point = await page.locator('.map-stage canvas').evaluate(mapCellPoint, { x: 403, y: 201 });
-    assert.match(await inspect(page, point.x, point.y, true), /Bit 0 · 1\.000 bits.*256-byte block/);
-    await selectMemoryView(page, 'entropy'); await settle(page);
-    assert.deepEqual(await mapPixel(page, 100, 100), [32, 32, 32, 255]);
-    await selectMemoryView(page, 'entropy-bits'); await settle(page);
-    assert.deepEqual(await mapPixel(page, 403, 201), white, 'Paused switches must use the correct entropy calculation');
+    assert.deepEqual(await mapPixel(page, 100, 100), white);
 
     await inject(page, 'activity');
     await selectMemoryView(page, 'activity-bits');
@@ -141,6 +134,21 @@ try {
     assert.equal(await page.getByLabel('Show bits underneath').isChecked(), true);
     assert.deepEqual(await waterfallPixel(page, 0), [46, 162, 242, 255]);
 
+    await selectMemoryView(page, 'voice-activity');
+    await page.getByLabel('Show bytes underneath').uncheck();
+    // Reconfigure after injecting into the paused history so retained bands rebuild.
+    await inject(page, 'voice');
+    await page.getByLabel('Waterfall time span').selectOption('2');
+    await ready(page);
+    assert.deepEqual(await waterfallPixel(page), [241, 245, 249, 255]);
+    assert.match(await inspect(page, 8.5, 20.5), /DSP voices 1, 3/);
+    await page.getByRole('button', { name: 'Isolate voice 1', exact: true }).click(); await ready(page);
+    assert.deepEqual(await waterfallPixel(page), [86, 180, 255, 255]);
+    await page.getByRole('button', { name: 'Map', exact: true }).click();
+    await page.getByRole('button', { name: 'Fit', exact: true }).click(); await settle(page);
+    assert.deepEqual(await mapPixel(page, 100, 100), [86, 180, 255, 255]);
+    await selectMemoryView(page, 'activity-bits');
+    await page.getByLabel('Show bits underneath').check();
     await page.getByLabel('Memory measurement').selectOption('data');
     assert.equal(await page.getByLabel('XOR changes only').isChecked(), true);
     await selectMemoryView(page, 'xor-bits');
@@ -151,7 +159,7 @@ try {
     assert.equal(exported.version, 3);
     assert.equal(exported.settings.activityUnit, 'bit');
     assert.equal(exported.settings.activityByteBackground, true);
-    assert.deepEqual([exported.settings.mode, exported.settings.dataUnit, exported.settings.dataXor, exported.settings.entropyUnit], ['data', 'bit', true, 'bit']);
+    assert.deepEqual([exported.settings.mode, exported.settings.dataUnit, exported.settings.dataXor, exported.settings.activityColor], ['data', 'bit', true, 'access']);
     await page.reload();
     assert.equal(await page.getByLabel('Memory measurement').inputValue(), 'data');
     assert.equal(await page.locator('[aria-label="Data representation"]').getByRole('button', { name: 'Bit', exact: true }).getAttribute('aria-pressed'), 'true');
@@ -159,20 +167,22 @@ try {
     await page.getByLabel('Memory measurement').selectOption('activity');
     assert.equal(await page.locator('[aria-label="Activity representation"]').getByRole('button', { name: 'Bit', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.equal(await page.getByLabel('Show bits underneath').isChecked(), true);
-    await page.getByLabel('Memory measurement').selectOption('entropy');
-    assert.equal(await page.locator('[aria-label="Entropy representation"]').getByRole('button', { name: 'Bit', exact: true }).getAttribute('aria-pressed'), 'true');
+    await page.getByLabel('Memory measurement').selectOption('density');
+    assert.equal(await page.getByLabel('Memory measurement').inputValue(), 'density');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    for (const [legacy, unit, xor] of [['bits', 'Bit', false], ['xor', 'Byte', true]]) {
+    for (const [legacy, unit, xor] of [['bits', 'Bit', false], ['xor', 'Byte', true], ['entropy', null, false]]) {
       const older = { ...exported, version: 2, settings: { ...exported.settings, mode: legacy } };
       await page.locator('input[accept=".json,application/json"]').setInputFiles({ name: 'legacy-settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(older)) });
       await page.getByRole('button', { name: 'ARAM', exact: true }).click();
-      assert.equal(await page.getByLabel('Memory measurement').inputValue(), 'data');
-      assert.equal(await page.locator('[aria-label="Data representation"]').getByRole('button', { name: unit, exact: true }).getAttribute('aria-pressed'), 'true');
-      assert.equal(await page.getByLabel('XOR changes only').isChecked(), xor);
+      assert.equal(await page.getByLabel('Memory measurement').inputValue(), legacy === 'entropy' ? 'density' : 'data');
+      if (unit) {
+        assert.equal(await page.locator('[aria-label="Data representation"]').getByRole('button', { name: unit, exact: true }).getAttribute('aria-pressed'), 'true');
+        assert.equal(await page.getByLabel('XOR changes only').isChecked(), xor);
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
       await page.getByRole('button', { name: 'Settings', exact: true }).click();
     }
-    console.log(c.name, 'Activity/Data/XOR/Entropy pixels, geometry, inspection, and settings passed');
+    console.log(c.name, 'Activity/Data/XOR/Change density pixels, geometry, inspection, and settings passed');
     await page.close();
   }
   assert.deepEqual(errors, []);

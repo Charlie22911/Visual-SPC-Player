@@ -63,7 +63,7 @@ public:
     }
     Column column(unsigned x) const {
         const auto frequency = [&](double fraction) {
-            return config_.logarithmic ? 20.0 * std::pow(800.0, fraction) : 16000.0 * fraction;
+            return spectrumFrequency(fraction, config_.frequencyScale);
         };
         const unsigned last = bins_ - 1;
         Column result;

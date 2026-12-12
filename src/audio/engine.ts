@@ -4,7 +4,7 @@ import { decodeStandaloneText, decodeStandaloneWasm, getStandaloneAssets } from 
 import { LoadRequestGate, copySnapshotForUi } from './coordination';
 import type { Snapshot, WorkletCommand, WorkletEvent } from './protocol';
 import { SpectrumAnalysisClient } from '../spectrum/analysisClient';
-import type { SpectrumFrame, SpectrumOptions } from '../spectrum/types';
+import { availableSpectrumHops, spectrumFftSizes, type SpectrumFftSize, type SpectrumHopSize, type SpectrumFrame, type SpectrumOptions } from '../spectrum/types';
 
 export type EngineState = 'idle' | 'initializing' | 'ready' | 'loading' | 'playing' | 'paused' | 'interrupted' | 'failed' | 'disposed';
 
@@ -262,15 +262,16 @@ export class SpcAudioEngine {
     this.post({ type: 'volume', gain: this.requestedVolume });
   }
 
-  setView(mode: AramMode, hz: number, displaySync = false) {
+  setView(mode: AramMode, hz: number, displaySync = false, traceVoices = false) {
     this.requestId += 1;
     const snapshotHz = Number.isFinite(hz) && hz > 0 ? hz : 60;
-    this.post({ type: 'view', requestId: this.requestId, mode, hz: snapshotHz, displaySync });
+    this.post({ type: 'view', requestId: this.requestId, mode, hz: snapshotHz, displaySync, traceVoices });
     return this.requestId;
   }
 
   setSpectrumOptions(options: { fftSize: number; hopSize: number } | null) {
-    if (options && (![1024, 2048, 4096].includes(options.fftSize) || ![64, 128, 256, 512].includes(options.hopSize))) {
+    if (options && (!spectrumFftSizes.includes(options.fftSize as SpectrumFftSize) ||
+      !availableSpectrumHops(options.fftSize as SpectrumFftSize).includes(options.hopSize as SpectrumHopSize))) {
       throw new RangeError('Unsupported spectrum FFT size or hop');
     }
     this.requestedSpectrum = options ? { ...options } as SpectrumOptions : null;

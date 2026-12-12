@@ -36,6 +36,25 @@ test('real WASM produces calibrated borrowed stereo rows with exclusive native f
   expect(values[129]).toBe(0);
 });
 
+test.each([8192, 16384])('WASM resolves a bass tone with FFT %i and a 1024-sample hop', async fft => {
+  const { analysis, frames } = await setup(fft, 1024);
+  const bin = fft / 256; // 125 Hz at 32 kHz.
+  for (let frame = 0; frame < fft + 1024; frame += 512) {
+    const input = packet(frame);
+    const samples = new Int16Array(input.buffer);
+    for (let i = 0; i < input.frames; ++i) {
+      const value = Math.round(16384 * Math.sin(2 * Math.PI * (frame + i) / 256));
+      samples[i * 2] = samples[i * 2 + 1] = value;
+    }
+    analysis.ingest(input);
+  }
+  expect(frames.map(frame => frame.nativeFrame)).toEqual([fft, fft + 1024]);
+  const values = new Float32Array(frames[1].buffer);
+  expect(values.length).toBe(fft + 2);
+  expect(values[bin * 2]).toBeCloseTo(.25, 4);
+  expect(values[bin * 2 + 1]).toBe(0);
+});
+
 test('missing PCM, explicit discontinuity, and new generations start complete fresh windows', async () => {
   const { analysis, frames } = await setup();
   analysis.ingest(packet(0));

@@ -16,6 +16,13 @@ MapRenderer::MapRenderer(ID3D11Device* device, ID3D11DeviceContext* context) : d
         checkGpu(device->CreateShaderResourceView(texture.Get(), nullptr, &view));
     };
     ram(current_, inputs_[0]); ram(previous_, inputs_[2]); ram(persistence_, inputs_[5]);
+    D3D11_TEXTURE2D_DESC voiceDesc{};
+    voiceDesc.Width = voiceDesc.Height = 256;
+    voiceDesc.MipLevels = voiceDesc.ArraySize = voiceDesc.SampleDesc.Count = 1;
+    voiceDesc.Format = DXGI_FORMAT_R16_UINT;
+    voiceDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    checkGpu(device->CreateTexture2D(&voiceDesc, nullptr, &voices_));
+    checkGpu(device->CreateShaderResourceView(voices_.Get(), nullptr, &voicesView_));
     auto buffer = [&](UINT bytes, DXGI_FORMAT format, ComPtr<ID3D11Buffer>& resource, ComPtr<ID3D11ShaderResourceView>& view) {
         D3D11_BUFFER_DESC desc{}; desc.ByteWidth = bytes; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         checkGpu(device->CreateBuffer(&desc, nullptr, &resource));
@@ -40,7 +47,7 @@ MapRenderer::MapRenderer(ID3D11Device* device, ID3D11DeviceContext* context) : d
 }
 void MapRenderer::upload(const HistoryRecord& current, const HistoryRecord* previous,
     const std::array<uint8_t, 24576>& access, const std::array<uint8_t, 65536>& persistence,
-    const std::vector<float>& entropy) {
+    const std::vector<float>& entropy, const VoiceMasks* voices) {
     ID3D11ShaderResourceView* empty[8]{}; context_->PSSetShaderResources(0, 8, empty);
     context_->UpdateSubresource(current_.Get(), 0, nullptr, current.ram.data(), 256, 0);
     context_->UpdateSubresource(previous_.Get(), 0, nullptr, previous ? previous->ram.data() : current.ram.data(), 256, 0);
@@ -50,6 +57,7 @@ void MapRenderer::upload(const HistoryRecord& current, const HistoryRecord* prev
     if (entropy.size() > values.size()) throw std::runtime_error("Invalid entropy payload");
     std::copy(entropy.begin(), entropy.end(), values.begin());
     context_->UpdateSubresource(entropy_.Get(), 0, nullptr, values.data(), 0, 0);
+    if (voices) context_->UpdateSubresource(voices_.Get(), 0, nullptr, voices->data(), 256 * sizeof(uint16_t), 0);
     previousValid_ = previous != nullptr;
 }
 void MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent, unsigned outputWidth, unsigned outputHeight, float originX, float originY, float cell, float cellY) {
@@ -70,7 +78,7 @@ void MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent
         width_ = width; height_ = height;
     }
     const ShaderConfig config{static_cast<uint32_t>(view.measurement), view.bits, view.changesOnly, view.underlay,
-        std::min(palette, 4u), previousValid_, persistent, 0, 0, width, 0, 0};
+        std::min(palette, 4u), previousValid_, persistent, 0, 0, width, 0, 0, view.voiceActivity, view.voiceFilter, 0, 0};
     context_->UpdateSubresource(constants_.Get(), 0, nullptr, &config, 0, 0);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     context_->RSSetViewports(1, &viewport); context_->RSSetState(nullptr);
@@ -83,7 +91,10 @@ void MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent
     auto* presentation = presentation_.Get(); context_->PSSetConstantBuffers(1, 1, &presentation);
     ID3D11ShaderResourceView* inputs[6]{};
     for (unsigned i = 0; i < 6; ++i) inputs[i] = inputs_[i].Get();
-    context_->PSSetShaderResources(0, 6, inputs); context_->Draw(3, 0);
+    context_->PSSetShaderResources(0, 6, inputs);
+    auto* voiceInput = voicesView_.Get(); context_->PSSetShaderResources(9, 1, &voiceInput);
+    context_->Draw(3, 0);
+    voiceInput = nullptr; context_->PSSetShaderResources(9, 1, &voiceInput);
     ID3D11ShaderResourceView* empty[6]{}; context_->PSSetShaderResources(0, 6, empty);
     context_->OMSetRenderTargets(0, nullptr, nullptr);
 }

@@ -94,6 +94,37 @@ const accessibleActivity: Rgba[] = [
 
 export const activityPalette = (kind: number, preset: PalettePreset = 'scope'): Rgba =>
   (preset === 'accessible' ? accessibleActivity : activity)[kind & 7];
+export const voiceColors: readonly Rgba[] = [
+  [86, 180, 255, 255], [250, 178, 50, 255], [68, 218, 148, 255], [217, 132, 252, 255],
+  [255, 118, 112, 255], [110, 240, 240, 255], [244, 227, 92, 255], [255, 158, 208, 255],
+];
+const voiceMaskColors: Rgba[] = Array.from({ length: 256 }, (_, mask) => {
+  if (!mask) return [2, 5, 12, 255];
+  const active = voiceColors.filter((_, i) => mask & (1 << i));
+  if (active.length > 1) return [241, 245, 249, 255];
+  return active[0];
+});
+export const voiceActivityPalette = (kind: number, selected = 0) => {
+  if (selected) return kind & (selected << 3) ? voiceMaskColors[selected] : voiceMaskColors[0];
+  const voices = (kind >>> 3) & 255;
+  return voices ? voiceMaskColors[voices] : kind & 2048 ? [77, 225, 202, 255] as Rgba :
+    kind & 7 ? [115, 129, 150, 255] as Rgba : voiceMaskColors[0];
+};
+
+export function voiceActivityColor(kind: number, value: number, bits: boolean, underlay: boolean, preset: PalettePreset, selected: number): Rgba {
+  const foreground = voiceActivityPalette(kind, selected);
+  if (!underlay) return foreground;
+  const active = selected ? (kind & (selected << 3)) !== 0 : kind !== 0;
+  const background = bits ? bitPalette(false, preset) : bytePalette(value, preset);
+  const high = bits ? bitPalette(true, preset) : background;
+  const fraction = bits ? Math.max(0, Math.min(255, Math.round(value * 255))) / 255 : 0;
+  const mixed = [0, 1, 2].map(i => {
+    const channel = Math.round(background[i] + (high[i] - background[i]) * fraction);
+    return Math.round(channel * .35 * (active ? .08 : 1) + (active ? foreground[i] * .92 : 0));
+  });
+  return [mixed[0], mixed[1], mixed[2], 255];
+}
+
 // Darkened bytes remain visible beneath slightly translucent access colors.
 export const activityBytePalette = (kind: number, value: number, preset: PalettePreset = 'spectrum'): Rgba => {
   const background = bytePalette(value, preset), foreground = activityPalette(kind, preset);

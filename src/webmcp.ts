@@ -1,7 +1,7 @@
 import { ARAM_MEASUREMENTS, type AramMeasurement, type DataUnit } from './aram/types';
-type ToolMode = AramMeasurement | 'bytes' | 'bits' | 'xor';
+type ToolMode = AramMeasurement | 'entropy' | 'bytes' | 'bits' | 'xor';
 type DataOptions = { activityUnit?: DataUnit; dataUnit?: DataUnit; dataXor?: boolean; entropyUnit?: DataUnit };
-const toolModes = [...ARAM_MEASUREMENTS, 'bytes', 'bits', 'xor'] as const;
+const toolModes = [...ARAM_MEASUREMENTS, 'entropy', 'bytes', 'bits', 'xor'] as const;
 
 export type RegisteredWebTool = {
   name: string;
@@ -53,7 +53,7 @@ export const registerSpcWebTools = ({ context, getState, setAramMode, setAramOpt
   register(context, {
     name: 'set_aram_view',
     title: 'Set ARAM view',
-    description: 'Select Activity, Data, or Entropy with independent byte/bit representations. Data supports XOR masks; entropy supports byte diversity or entropy per bit position. Legacy bytes, bits, and xor mode names remain accepted.',
+    description: 'Select Activity, Data, or Change density. Data supports byte/bit representations and XOR masks. Legacy entropy, bytes, bits, and xor mode names remain accepted.',
     inputSchema: {
       type: 'object',
       properties: { mode: { type: 'string', enum: [...toolModes] }, activityUnit: { type: 'string', enum: ['byte', 'bit'] }, dataUnit: { type: 'string', enum: ['byte', 'bit'] }, dataXor: { type: 'boolean' }, entropyUnit: { type: 'string', enum: ['byte', 'bit'] } },

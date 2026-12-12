@@ -1,5 +1,6 @@
 #include "Spectrogram.h"
 #include "kiss_fftr.h"
+#include "spectrum/spectrum.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -76,9 +77,7 @@ Spectrogram::Spectrogram(RowSink sink, void* context)
     : impl_(std::make_unique<Impl>(FftSize, HopSize, sink, context)) {}
 Spectrogram::~Spectrogram() = default;
 bool Spectrogram::configure(unsigned fftSize, unsigned hopSize) {
-    if ((fftSize != 1024 && fftSize != 2048 && fftSize != 4096) ||
-        (hopSize != 64 && hopSize != 128 && hopSize != 256 && hopSize != 512) ||
-        hopSize > fftSize) return false;
+    if (!spc_spectrum_valid_config(fftSize, hopSize)) return false;
     if (impl_->fftSize == fftSize && impl_->hopSize == hopSize) return true;
     auto replacement = std::make_unique<Impl>(fftSize, hopSize, impl_->sink, impl_->sinkContext);
     replacement->generation = impl_->generation;

@@ -72,7 +72,7 @@ const checkOverflows = (before, after) => {
 };
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } }); watch(page);
 await page.goto(url, { waitUntil: 'networkidle' }); await load(page);
-const modes = ['activity', 'activity-bits', 'bytes', 'bits', 'xor', 'xor-bits', 'entropy', 'entropy-bits'];
+const modes = ['activity', 'activity-bits', 'bytes', 'bits', 'xor', 'xor-bits', 'density'];
 const performanceRows = [];
 for (const rate of ['30 Hz', '60 Hz', 'Display']) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();

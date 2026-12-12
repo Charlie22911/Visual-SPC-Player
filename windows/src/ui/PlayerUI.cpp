@@ -85,7 +85,12 @@ struct PlayerUI::Impl {
     std::map<uint32_t, LoadResult> tracks;
     std::deque<spc_native_instance*> retirePending;
     MapActivityUnion mapAccess;
-    std::vector<float> mapEntropy;
+    VoiceMasks mapVoices{};
+    VoiceMasks pendingMapVoices{};
+    std::array<uint8_t, SPC_NATIVE_ACTIVITY_BYTES> mapVoiceAccess{};
+    bool appliedVoiceTrace = false;
+    unsigned voiceFilter = 0;
+    uint64_t lastDrawnVoiceRecord = 0;
     std::array<uint8_t, 65536> heldKinds{}, visibleKinds{};
     std::array<uint64_t, 65536> seenAt{};
     std::array<uint8_t, 65536> lastDiagnosticRam{};
@@ -234,9 +239,11 @@ struct PlayerUI::Impl {
         const unsigned denominator = settings.rate ? 1 : displayDenominator;
         if ((numerator != appliedRateNumerator || denominator != appliedRateDenominator) &&
             audio.setCaptureRate(numerator, denominator)) { appliedRateNumerator = numerator; appliedRateDenominator = denominator; }
+        const bool traceVoices = panel == 0 && settings.mode == 0 && settings.activityVoice;
+        if (traceVoices != appliedVoiceTrace && audio.setVoiceTrace(traceVoices)) appliedVoiceTrace = traceVoices;
         while (const auto* capture = audio.captures().consumer_slot()) {
             ++received; diagnose(*capture);
-            try { if (!history.accept(*capture)) ++rejected; }
+            try { if (!history.accept(*capture, std::span(capture->voiceTrace).first(capture->voiceWords), capture->voiceTraceCaptured)) ++rejected; }
             catch (const std::bad_alloc&) { ++rejected; status = "History memory is full; retained time is shorter."; }
             audio.captures().consume();
         }
@@ -247,7 +254,7 @@ struct PlayerUI::Impl {
             mediaFrame = anchor.mediaFrame + std::min(elapsed, anchor.remainingDeviceFrames) * anchor.sourceStep;
             if (history.present(anchor.generation, mediaFrame)) { ++presented; mapDirty = true; updateMapAccess(); }
         }
-        if (settings.persistence && panel==0 && !settings.waterfall && settings.mode==0 && history.selected()) {
+        if (settings.persistence && panel==0 && !settings.waterfall && settings.mode==0 && !settings.activityVoice && history.selected()) {
             for (unsigned a = 0; a < 65536; ++a)
                 visibleKinds[a] = mediaFrame - static_cast<double>(seenAt[a]) <= settings.persistenceMilliseconds * 32 ? heldKinds[a] : 0;
             mapDirty = true;
@@ -257,10 +264,13 @@ struct PlayerUI::Impl {
     void updateMapAccess() {
         const auto* selected = history.selected(); if (!selected) return;
         if (selected->generation != mapGeneration) {
-            lastMapId = 0; mapGeneration = selected->generation; heldKinds.fill(0); seenAt.fill(0); visibleKinds.fill(0); mapAccess.reset();
+            lastMapId = 0; mapGeneration = selected->generation; pendingMapVoices.fill(0); heldKinds.fill(0); seenAt.fill(0); visibleKinds.fill(0); mapAccess.reset();
             for (auto i = tracks.begin(); i != tracks.end() && i->first < mapGeneration;) i = tracks.erase(i);
         }
-        if (panel != 0 || settings.waterfall) mapAccess.drawn();
+        if (panel != 0 || settings.waterfall) {
+            mapAccess.drawn();
+            if (settings.activityVoice) pendingMapVoices.fill(0);
+        }
         const auto& records = history.records();
         auto first = std::upper_bound(records.begin(), records.end(), lastMapId,
             [](uint64_t id, const auto& record) { return id < record->id; });
@@ -268,6 +278,10 @@ struct PlayerUI::Impl {
             const auto& record = **i;
             if (!record.continuous) { heldKinds.fill(0); seenAt.fill(0); }
             mapAccess.add(record.access);
+            if (settings.activityVoice && panel == 0 && !settings.waterfall) {
+                if (!record.continuous) pendingMapVoices.fill(0);
+                mergeVoiceTrace(record.voiceTrace, pendingMapVoices);
+            }
             for (unsigned a = 0; a < 65536; ++a) {
                 const unsigned mask = 1u << (a & 7), index = a >> 3;
                 const auto kind = (record.access[index] & mask ? 1 : 0) | (record.access[8192 + index] & mask ? 2 : 0) |
@@ -341,7 +355,7 @@ struct PlayerUI::Impl {
         v.width=spectrumWidth; v.height=spectrumHeight;
         v.fftSize=settings.spectrumFft; v.hopSize=settings.spectrumHop; v.sampling=settings.spectrumSampling;
         v.seconds=settings.spectrumSeconds; v.temporalMs=settings.spectrumTemporalMs; v.palette=settings.spectrumPalette;
-        v.logarithmic=settings.spectrumLog; v.temporal=settings.spectrumTemporal; v.difference=settings.spectrumDifference;
+        v.frequencyScale=settings.spectrumFrequencyScale; v.temporal=settings.spectrumTemporal; v.difference=settings.spectrumDifference;
         v.floorDb=settings.spectrumFloor; v.ceilingDb=settings.spectrumCeiling; return v;
     }
     void maintainGraphics(bool visible=true) {
@@ -423,8 +437,8 @@ struct PlayerUI::Impl {
                 settings.spectrumFft=settings.spectrumPreset==1?1024:settings.spectrumPreset==2?4096:2048;
                 settings.spectrumHop=settings.spectrumPreset==1?64:256;
                 settings.spectrumSampling=settings.spectrumPreset==3?0:1;
-                settings.spectrumTemporal=settings.spectrumPreset==0 || settings.spectrumPreset==2;
-                settings.spectrumTemporalMs=settings.spectrumTemporal?25:0;
+                settings.spectrumTemporal=false;
+                settings.spectrumTemporalMs=25;
             }
         }
         row.next(FlowToolbar::toggleWidth("Stereo difference")); changed |= ImGui::Checkbox("Stereo difference",&settings.spectrumDifference);
@@ -444,13 +458,34 @@ struct PlayerUI::Impl {
         }
         row.next(120*controlDpi); ImGui::SetNextItemWidth(120*controlDpi);
         custom |= ImGui::Combo("##spectrumSampling",&settings.spectrumSampling,"Nearest\0Smooth\0Area\0");
-        row.next(FlowToolbar::toggleWidth("Log frequency")); changed |= ImGui::Checkbox("Log frequency",&settings.spectrumLog);
+        row.next(145*controlDpi); ImGui::SetNextItemWidth(145*controlDpi);
+        int scale=static_cast<int>(settings.spectrumFrequencyScale);
+        if(ImGui::Combo("##spectrumFrequencyScale",&scale,"Linear frequency\0Mel frequency\0Log frequency\0")) {
+            settings.spectrumFrequencyScale=static_cast<SpectrumFrequencyScale>(scale);
+            changed=true;
+        }
         row.next(100*controlDpi); ImGui::SetNextItemWidth(100*controlDpi);
-        int fft=settings.spectrumFft==1024?0:settings.spectrumFft==2048?1:2;
-        if(ImGui::Combo("##fftSize",&fft,"FFT 1024\0FFT 2048\0FFT 4096\0")) { settings.spectrumFft=1024<<fft; custom=true; }
+        const char* fftLabels[]={"FFT 1024","FFT 2048","FFT 4096","FFT 8192","FFT 16384"};
+        int fft=0;
+        while((1024<<fft)<settings.spectrumFft) ++fft;
+        if(ImGui::Combo("##fftSize",&fft,fftLabels,IM_ARRAYSIZE(fftLabels))) {
+            settings.spectrumFft=1024<<fft;
+            const int minimumHop=settings.spectrumFft==SPC_SPECTRUM_MAX_FFT?128:64;
+            settings.spectrumHop=std::clamp(settings.spectrumHop,minimumHop,settings.spectrumFft);
+            custom=true;
+        }
         row.next(110*controlDpi); ImGui::SetNextItemWidth(110*controlDpi);
-        int hop=settings.spectrumHop==64?0:settings.spectrumHop==128?1:settings.spectrumHop==256?2:3;
-        if(ImGui::Combo("##analysisHop",&hop,"Hop 64\0Hop 128\0Hop 256\0Hop 512\0")) { settings.spectrumHop=64<<hop; custom=true; }
+        const auto hopLabel="Hop "+std::to_string(settings.spectrumHop);
+        if(ImGui::BeginCombo("##analysisHop",hopLabel.c_str())) {
+            for(int hop=64;hop<=2048;hop*=2) {
+                if(!spc_spectrum_valid_config(settings.spectrumFft,hop)) continue;
+                const auto label="Hop "+std::to_string(hop);
+                const bool selected=hop==settings.spectrumHop;
+                if(ImGui::Selectable(label.c_str(),selected)) { settings.spectrumHop=hop; custom=true; }
+                if(selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Samples between analyses: smaller values give more closely spaced time rows at higher processing cost.");
         row.next(FlowToolbar::toggleWidth("Temporal smoothing")); if(ImGui::Checkbox("Temporal smoothing",&settings.spectrumTemporal)) { custom=true; if(settings.spectrumTemporal && !settings.spectrumTemporalMs) settings.spectrumTemporalMs=25; }
         if(settings.spectrumTemporal) { row.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi); custom |= ImGui::SliderInt("##spectrumTemporalMs",&settings.spectrumTemporalMs,1,200,"%d ms"); }
@@ -478,7 +513,7 @@ struct PlayerUI::Impl {
         spectrumRenderer->configure(spectrumView(),spectrumEpoch,anchor.generation);
         spectrumRenderer->update();
         spectrumRenderer->draw(mediaFrame);
-        const auto frequency=[&](double fraction) { return settings.spectrumLog ? 20.0*std::pow(800.0,fraction) : 16000.0*fraction; };
+        const auto frequency=[&](double fraction) { return spectrumFrequency(fraction,settings.spectrumFrequencyScale); };
         auto* draw=ImGui::GetWindowDrawList();
         draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest,nullptr);
         draw->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(spectrumRenderer->texture())),graph,ImVec2(graph.x+size.x,graph.y+size.y));
@@ -505,10 +540,34 @@ struct PlayerUI::Impl {
         controls.next(FlowToolbar::toggleWidth("Waterfall"));
         if (ImGui::RadioButton("Waterfall", settings.waterfall)) { settings.waterfall = true; changed = true; }
         controls.next(120 * ImGui::GetStyle().FontScaleDpi); ImGui::SetNextItemWidth(120 * ImGui::GetStyle().FontScaleDpi);
-        changed |= ImGui::Combo("##measurement", &settings.mode, "Activity\0Data\0Entropy\0");
-        controls.next(FlowToolbar::toggleWidth("Byte")); bool& bits = settings.selectedBits();
-        if (ImGui::RadioButton("Byte", !bits)) { bits = false; changed = true; }
-        controls.next(FlowToolbar::toggleWidth("Bit")); if (ImGui::RadioButton("Bit", bits)) { bits = true; changed = true; }
+        changed |= ImGui::Combo("##measurement", &settings.mode, "Activity\0Data\0Change density\0");
+        if (settings.mode != 2) {
+            controls.next(FlowToolbar::toggleWidth("Byte")); bool& bits = settings.selectedBits();
+            if (ImGui::RadioButton("Byte", !bits)) { bits = false; changed = true; }
+            controls.next(FlowToolbar::toggleWidth("Bit"));
+            if (ImGui::RadioButton("Bit", bits)) { bits = true; changed = true; }
+        }
+        if (settings.mode == 0) {
+            controls.next(130 * ImGui::GetStyle().FontScaleDpi);
+            ImGui::SetNextItemWidth(130 * ImGui::GetStyle().FontScaleDpi);
+            int color = settings.activityVoice ? 1 : 0;
+            if (ImGui::Combo("##activityColor", &color, "Access type\0DSP voice\0")) {
+                settings.activityVoice = color == 1;
+                voiceFilter = 0;
+                changed = true;
+            }
+        }
+        if (settings.mode == 0 && settings.activityVoice) for (unsigned voice = 0; voice < 8; ++voice) {
+            const unsigned mask = 1u << voice;
+            const auto label = "V" + std::to_string(voice + 1);
+            controls.next(FlowToolbar::buttonWidth(label.c_str()));
+            if (voiceFilter == mask) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(voiceColors[voice]));
+            const bool select = ImGui::Button(label.c_str());
+            ImGui::PopStyleColor(voiceFilter == mask ? 2 : 1);
+            if (select) voiceFilter = voiceFilter == mask ? 0 : mask;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Isolate DSP voice %u", voice + 1);
+        }
         controls.next(FlowToolbar::buttonWidth("-"));
         if (ImGui::Button("-")) { if (settings.waterfall) zoomWaterfall(2); else { mapScale = clampMapScale(mapScale * 0.5f); mapFit = false; } }
         controls.next(FlowToolbar::buttonWidth("Fit"));
@@ -536,10 +595,10 @@ struct PlayerUI::Impl {
             ImGui::BeginDisabled(settings.mode==0 && !settings.underlay);
             changed |= ImGui::Checkbox("Temporal smoothing", &settings.waterfallTemporal);
             ImGui::EndDisabled();
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Time-based numeric low-pass for Data, Entropy and the data underlay. Activity markers retain their original timing.");
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Time-based numeric low-pass for Data, Change density and the data underlay. Activity markers retain their original timing.");
             if(settings.waterfallTemporal) { controls.next(150*ImGui::GetStyle().FontScaleDpi); ImGui::SetNextItemWidth(150*ImGui::GetStyle().FontScaleDpi); changed |= ImGui::SliderInt("##temporalDuration",&settings.waterfallTemporalMs,10,200,"%d ms"); }
         }
-        if (changed) saveSettings();
+        if (changed) { saveSettings(); mapDirty = true; }
         const auto available = ImGui::GetContentRegionAvail();
         const ImVec2 plotSize(std::max(1.0f, available.x), std::max(1.0f, available.y));
         const auto origin = ImGui::GetCursorScreenPos();
@@ -549,8 +608,10 @@ struct PlayerUI::Impl {
         auto* draw = ImGui::GetWindowDrawList();
         draw->AddRectFilled(origin, ImVec2(origin.x + plotSize.x, origin.y + plotSize.y), IM_COL32(2, 5, 12, 255));
         if (!selected) { draw->AddText(ImVec2(origin.x + 20, origin.y + 20), IM_COL32(140, 165, 185, 255), "Open an SPC file to view ARAM."); return; }
-        ViewConfig view{static_cast<Measurement>(settings.mode), settings.bits(), settings.mode == 1 && settings.xorData,
-            settings.mode == 0 && settings.underlay, 0, 65536, 256};
+        ViewConfig view{settings.mode == 2 ? Measurement::Density : static_cast<Measurement>(settings.mode),
+            settings.mode != 2 && settings.bits(), settings.mode == 1 && settings.xorData,
+            settings.mode == 0 && settings.underlay, 0, 65536, 256, settings.mode == 0 && settings.activityVoice, voiceFilter};
+        const bool mapPersistence = settings.persistence && !view.voiceActivity && view.measurement != Measurement::Density;
         draw->PushClipRect(origin, ImVec2(origin.x + plotSize.x, origin.y + plotSize.y), true);
         PlotClip clipping{draw};
         draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest, nullptr);
@@ -572,8 +633,19 @@ struct PlayerUI::Impl {
             }
             mapCenterX = std::clamp(mapCenterX, 0.0f, 1.0f); mapCenterY = std::clamp(mapCenterY, 0.0f, 1.0f);
             if (mapDirty) {
-                mapEntropy = view.measurement == Measurement::Entropy ? metrics.entropy(selected->ram, view.bits) : std::vector<float>{};
-                mapRenderer->upload(*selected, history.previous(*selected), mapAccess.bytes(), visibleKinds, mapEntropy); mapDirty = false;
+                if (view.voiceActivity) {
+                    if (lastDrawnVoiceRecord != selected->id) {
+                        mapVoices = pendingMapVoices;
+                        mapVoiceAccess = mapAccess.bytes();
+                        mergeVoiceTrace(selected->voiceTrace, mapVoices);
+                        pendingMapVoices.fill(0);
+                        lastDrawnVoiceRecord = selected->id;
+                    }
+                }
+                mapRenderer->upload(*selected, history.previous(*selected),
+                    view.voiceActivity ? mapVoiceAccess : mapAccess.bytes(), visibleKinds, {},
+                    view.voiceActivity ? &mapVoices : nullptr);
+                mapDirty = false;
             }
 
             mapAccess.drawn();
@@ -587,12 +659,12 @@ struct PlayerUI::Impl {
                 const ImVec2 targetOrigin(std::floor(origin.x * fb.x) / fb.x, std::floor(origin.y * fb.y) / fb.y);
                 const unsigned targetWidth = static_cast<unsigned>(std::ceil((origin.x + plotSize.x) * fb.x) - targetOrigin.x * fb.x);
                 const unsigned targetHeight = static_cast<unsigned>(std::ceil((origin.y + plotSize.y) * fb.y) - targetOrigin.y * fb.y);
-                mapRenderer->draw(view, settings.palette, settings.persistence, targetWidth, targetHeight,
+                mapRenderer->draw(view, settings.palette, mapPersistence, targetWidth, targetHeight,
                     (top.x - targetOrigin.x) * fb.x, (top.y - targetOrigin.y) * fb.y, cell * fb.x, cell * fb.y);
                 draw->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(mapRenderer->texture())), targetOrigin,
                     ImVec2(targetOrigin.x + targetWidth / fb.x, targetOrigin.y + targetHeight / fb.y));
             } else {
-                mapRenderer->draw(view, settings.palette, settings.persistence);
+                mapRenderer->draw(view, settings.palette, mapPersistence);
                 if (settings.mapSampling == 1) draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerLinear, nullptr);
                 draw->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(mapRenderer->texture())), top,
                     ImVec2(top.x + width * cell, top.y + height * cell));
@@ -603,10 +675,26 @@ struct PlayerUI::Impl {
                 const unsigned address = view.bits ? (y >> 1) * 256 + (x >> 2) : y * 256 + x;
                 char buffer[160];
                 std::snprintf(buffer, sizeof(buffer), "$%04X · byte $%02X (%u)%s", address, selected->ram[address], selected->ram[address], view.bits ? " · bits 7…0, 4×2 tile" : "");
-                if (view.measurement == Measurement::Entropy) {
-                    const unsigned lane = view.bits ? (y & 1) * 4 + (x & 3) : 0;
-                    std::snprintf(buffer, sizeof(buffer), "$%04X–$%04X · entropy %.5f %s", address & ~255u, address | 255u,
-                        mapEntropy[lane * 256 + (address >> 8)], view.bits ? "bits / bit position" : "bits / byte");
+                if (view.measurement == Measurement::Density) {
+                    const auto* previous = history.previous(*selected);
+                    std::snprintf(buffer, sizeof(buffer), "$%04X · %s", address, !previous ? "Baseline unavailable" :
+                        selected->ram[address] != previous->ram[address] ? "Byte changed" : "Byte unchanged");
+                } else if (view.voiceActivity && !selected->voiceTraceCaptured) {
+                    std::snprintf(buffer, sizeof(buffer), "$%04X · Voice trace unavailable for this capture", address);
+                } else if (view.voiceActivity) {
+                    unsigned kind = mapVoices[address] << 3;
+                    for (unsigned k = 0; k < 3; ++k) kind |= ((mapVoiceAccess[k*8192+(address>>3)]>>(address&7))&1)<<k;
+                    const unsigned sources = kind >> 3;
+                    auto label = describeVoiceAccess(kind);
+                    if (sources & 255) {
+                        label += " · Ending SRCN";
+                        for (unsigned v = 0; v < 8; ++v) if (sources & (1u << v)) {
+                            char source[22];
+                            std::snprintf(source, sizeof(source), " V%u:$%02X", v + 1, selected->state[160 + v*16 + 8]);
+                            label += source;
+                        }
+                    }
+                    std::snprintf(buffer, sizeof(buffer), "$%04X · %s", address, label.c_str());
                 } else if (view.changesOnly) {
                     const auto* previous = history.previous(*selected);
                     if (previous) std::snprintf(buffer, sizeof(buffer), "$%04X · byte $%02X · XOR mask $%02X",
@@ -615,13 +703,16 @@ struct PlayerUI::Impl {
                 }
                 if (area) {
                     const double px = std::floor(mouse.x * fb.x) / fb.x, py = std::floor(mouse.y * fb.y) / fb.y;
-                    const auto summary = summarizeMap(*selected, history.previous(*selected), mapAccess.bytes(), mapEntropy,
-                        view.bits, view.changesOnly, view.measurement == Measurement::Entropy,
-                        (px-top.x)/cell, (py-top.y)/cell, (px+1/fb.x-top.x)/cell, (py+1/fb.y-top.y)/cell, &visibleKinds);
+                    const auto summary = summarizeMap(*selected, history.previous(*selected), mapAccess.bytes(), {},
+                        view.bits, view.changesOnly, false,
+                        (px-top.x)/cell, (py-top.y)/cell, (px+1/fb.x-top.x)/cell, (py+1/fb.y-top.y)/cell, &visibleKinds,
+                        view.measurement == Measurement::Density);
                     ImGui::BeginTooltip();
                     ImGui::TextUnformatted(buffer);
-                    if (!view.changesOnly || history.previous(*selected)) ImGui::Text("Pixel summary: %u %s cells; mean %.5f%s", summary.cells, view.bits ? "bit" : "byte", summary.mean,
-                        view.measurement == Measurement::Entropy ? " local entropy" : view.bits ? " fraction" : " byte value");
+                    if (view.measurement == Measurement::Density && history.previous(*selected))
+                        ImGui::Text("Pixel summary: %.1f%% of bytes changed", summary.mean*100);
+                    else if (view.measurement != Measurement::Density && (!view.changesOnly || history.previous(*selected)))
+                        ImGui::Text("Pixel summary: %u %s cells; mean %.5f%s", summary.cells, view.bits ? "bit" : "byte", summary.mean, view.bits ? " fraction" : " byte value");
                     ImGui::Text("%u distinct bytes", summary.bytes);
                     if (settings.persistence && ((settings.mode == 0 && !view.underlay) || (settings.mode == 1 && !view.changesOnly))) ImGui::Text("Held activity flags: %u", summary.held);
                     const unsigned shownKinds = settings.mode == 0 && settings.persistence && !view.underlay ? summary.held : summary.kinds;
@@ -687,7 +778,12 @@ struct PlayerUI::Impl {
                 const auto& row = waterfallRenderer->inspect(history, band);
                 const auto range = bucketRange(view.start, view.span, columns, column);
                 char buffer[180];
-                if (row.valid) std::snprintf(buffer, sizeof(buffer), "$%04X–$%04X · %.5g%s · %.4f–%.4f s ago", range.first, range.second - 1,
+                const auto sample = row.valid ? row.values[lane * columns + column] : 0;
+                if (row.valid && view.voiceActivity) std::snprintf(buffer, sizeof(buffer), "$%04X–$%04X · %s", range.first, range.second - 1,
+                    describeVoiceAccess(static_cast<unsigned>(sample)).c_str());
+                else if (row.valid && view.measurement == Measurement::Density) std::snprintf(buffer, sizeof(buffer), "$%04X–$%04X · %.1f%% of bytes changed",
+                    range.first, range.second - 1, sample*100);
+                else if (row.valid) std::snprintf(buffer, sizeof(buffer), "$%04X–$%04X · %.5g%s · %.4f–%.4f s ago", range.first, range.second - 1,
                     row.values[lane * columns + column], view.bits ? " (bit lane)" : "", (selected->nativeFrame - (band + 1) * waterfallRenderer->framesPerBand()) / 32000,
                     (selected->nativeFrame - band * waterfallRenderer->framesPerBand()) / 32000);
                 else std::snprintf(buffer, sizeof(buffer), "$%04X–$%04X · unavailable history", range.first, range.second - 1);
@@ -786,8 +882,8 @@ struct PlayerUI::Impl {
         footerText = {};
         if (panel == 0) {
             footerText.inspection = "Scroll to zoom · drag to pan · hover to inspect";
-            footerText.legend = settings.mode == 0 ? "Read (blue) · Write (green) · Execute (amber) · overlaps blend" :
-                settings.mode == 2 ? (settings.entropyBits ? "Entropy: 0–1 bits per bit position · 256-byte blocks" : "Entropy: 0–8 bits per byte · 256-byte blocks") : "Data describes the selected captured state";
+            footerText.legend = settings.mode == 0 ? (settings.activityVoice ? "White: multiple voices · Teal: shared echo · Gray: other access" : "Read (blue) · Write (green) · Execute (amber) · overlaps blend") :
+                settings.mode == 2 ? "Change density · 0–100% of bytes changed" : "Data describes the selected captured state";
         }
         const bool layoutChanged = drawWorkspace(sidebar, [&] {
             FlowToolbar tabs;

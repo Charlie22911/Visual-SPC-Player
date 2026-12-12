@@ -8,6 +8,7 @@ test('choosing spectrum analysis before playback never initializes an audio cont
   expect(engine.sampleRate).toBe(0);
   expect(engine.spectrumStats().active).toBe(false);
   expect(engine.spectrumClock()).toEqual({ generation: 0, nativeFrame: 0, playing: false });
+  engine.setSpectrumOptions({ fftSize: 16384, hopSize: 1024 });
   engine.setSpectrumOptions(null);
   expect(() => engine.setSpectrumOptions({ fftSize: 512, hopSize: 64 })).toThrow(RangeError);
   await engine.dispose();

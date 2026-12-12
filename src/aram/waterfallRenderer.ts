@@ -1,7 +1,7 @@
 import type { HistoryRecord, MemoryHistory } from './history';
 import { blockEntropies, blockBitEntropies, createReducedRow, reduceRow, type ReducedRow } from './metrics';
-import { activityBytePalette, activityBitPalette, activityPalette, bitPalette, bytePalette, metricPalette, type PalettePreset, type Rgba } from './palettes';
-import { isActivityMode, isBitMode, isEntropyMode, isXorMode, type AramMode } from './types';
+import { activityBytePalette, activityBitPalette, activityPalette, bitPalette, bytePalette, metricPalette, voiceActivityColor, type PalettePreset, type Rgba } from './palettes';
+import { isActivityMode, isBitMode, isEntropyMode, isVoiceMode, isXorMode, type AramMode } from './types';
 import type { AddressWindow } from './waterfallViewport';
 import { NumericGpu } from './numericGpu';
 import { temporalSample, type NumericSource } from './sampling';
@@ -45,7 +45,7 @@ export class ReducedRowCache {
     return row;
   }
 }
-export type BandOptions = { mode: AramMode; window: AddressWindow; columns: number; framesPerBand: number; activityByteBackground?: boolean };
+export type BandOptions = { mode: AramMode; window: AddressWindow; columns: number; framesPerBand: number; activityByteBackground?: boolean; voiceFilter?: number };
 export type ComposedBand = { row: ReducedRow; recordId: number | null; startFrame: number; endFrame: number };
 export function composeBand(history: MemoryHistory, cache: ReducedRowCache, options: BandOptions, band: number): ComposedBand {
   const row = createReducedRow(options.mode, options.columns, options.activityByteBackground); row.valid = false;
@@ -53,10 +53,11 @@ export function composeBand(history: MemoryHistory, cache: ReducedRowCache, opti
   let recordId: number | null = null;
   // Combine masks before address reduction: ORing bucket averages would lose
   // both bit positions and changes that return to their original byte value.
-  const xorMask = isXorMode(options.mode) ? new Uint8Array(65536) : null;
+  const xorMask = isXorMode(options.mode) || options.mode === 'density' ? new Uint8Array(65536) : null;
   let xorRecord: HistoryRecord | null = null;
   for (const record of history.records()) {
     if (record.intervalStartFrame === null || record.audibleFrame <= startFrame || record.intervalStartFrame >= endFrame) continue;
+    if (isVoiceMode(options.mode) && !record.voiceTrace) continue;
     recordId = record.id;
     if (xorMask) {
       const previous = history.previous(record);
@@ -77,7 +78,12 @@ export function composeBand(history: MemoryHistory, cache: ReducedRowCache, opti
     }
     else row.values.set(source.values);
   }
-  if (xorMask && xorRecord) reduceRow({ ...xorRecord, payload: xorMask }, null, options.mode === 'xor-bits' ? 'bits' : 'bytes', options.window, options.columns, row);
+  if (xorMask && xorRecord) {
+    if (options.mode === 'density') {
+      for (let a = options.window.start; a < options.window.start + options.window.span; ++a) xorMask[a] = +(xorMask[a] !== 0);
+    }
+    reduceRow({ ...xorRecord, payload: xorMask }, null, options.mode === 'xor-bits' ? 'bits' : 'bytes', options.window, options.columns, row);
+  }
   return { row, recordId, startFrame, endFrame };
 }
 
@@ -98,15 +104,19 @@ function colors(palette: PalettePreset) {
   }
   return table;
 }
-function rowColor(row: ReducedRow, mode: AramMode, x: number, palette: PalettePreset): Rgba {
+function rowColor(row: ReducedRow, mode: AramMode, x: number, palette: PalettePreset, voiceFilter: number): Rgba {
   if (!row.valid) return unavailableColor;
   const value = row.values[x];
+  if (isVoiceMode(mode)) {
+    const background = row.byteValues?.[x] ?? row.bitValues?.[x];
+    return voiceActivityColor(value, background ?? 0, isBitMode(mode), background !== undefined, palette, voiceFilter);
+  }
   if (mode === 'activity') return row.byteValues ? colors(palette).activityBytes[value * 256 + Math.round(row.byteValues[x])] : activityPalette(value, palette);
   if (mode === 'activity-bits') return row.bitValues ? colors(palette).activityBits[value * 256 + Math.round(row.bitValues[x] * 255)] : activityPalette(value, palette);
   const table = colors(palette);
   if (mode === 'bytes' || mode === 'xor') return table.bytes[mode === 'xor' && row.anyChange![x] ? Math.max(1, Math.round(value)) : Math.round(value)];
   if (mode === 'bits' || mode === 'xor-bits') return table.bits[value > 0 ? Math.max(1, Math.round(value * 255)) : 0];
-  const t = mode === 'entropy-bits' ? value : value / 8;
+  const t = mode === 'entropy' ? value / 8 : value;
   return table.metrics[Math.max(0, Math.min(255, Math.round(t * 255)))];
 }
 
@@ -172,7 +182,7 @@ export class WaterfallRenderer {
     } else this.pending.add(nextBand);
     const oldest = this.history.records()[Symbol.iterator]().next().value as HistoryRecord | undefined;
     const oldestBand = oldest ? Math.floor((oldest.intervalStartFrame ?? oldest.audibleFrame) / options.framesPerBand) : nextBand;
-    if (oldest && (oldest.id !== this.oldestId || isXorMode(options.mode))) {
+    if (oldest && (oldest.id !== this.oldestId || isXorMode(options.mode) || options.mode === 'density')) {
       const [from, to] = oldest.intervalStartFrame !== null ? intervalBands(oldest.intervalStartFrame, oldest.audibleFrame, options.framesPerBand) : [oldestBand, oldestBand];
       for (let k = Math.max(from, nextBand - bands + 1); k <= Math.min(to, nextBand); k++) this.pending.add(k);
       this.oldestId = oldest.id;
@@ -221,7 +231,7 @@ export class WaterfallRenderer {
         // Bit planes stay lane-major in the reduction cache. Interleave them
         // horizontally here so every canvas row describes one time band.
         const offset = (x * lanes + lane) * 4;
-        const color = rowColor(band.row, options.mode, lane * options.columns + x, options.palette);
+        const color = rowColor(band.row, options.mode, lane * options.columns + x, options.palette, options.voiceFilter ?? 0);
         data[offset] = color[0]; data[offset + 1] = color[1]; data[offset + 2] = color[2]; data[offset + 3] = 255;
       }
       context!.putImageData(this.image!, 0, this.newestBand - k); this.pending.delete(k);

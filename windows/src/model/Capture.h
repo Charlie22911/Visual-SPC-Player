@@ -11,5 +11,10 @@ struct Capture {
     std::array<uint8_t, SPC_NATIVE_ACTIVITY_BYTES> access{};
     std::array<uint8_t, SPC_NATIVE_STATE_BYTES> state{};
 };
-using CaptureQueue = SpscRing<Capture, 64>; // Heap-owned: >5 MiB.
+struct CaptureSlot : Capture {
+    std::array<uint16_t, SPC_NATIVE_VOICE_TRACE_WORDS> voiceTrace{};
+    uint32_t voiceWords = 0;
+    bool voiceTraceCaptured = false;
+};
+using CaptureQueue = SpscRing<CaptureSlot, 64>; // Heap-owned.
 }

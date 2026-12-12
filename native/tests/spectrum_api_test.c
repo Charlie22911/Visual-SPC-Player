@@ -5,8 +5,12 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "spectrum check failed: %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; } } while (0)
 int main(void) {
-    const unsigned sizes[] = {1024, 2048, 4096}, hops[] = {64, 128, 256, 512};
-    for (unsigned s = 0; s < 3; ++s) for (unsigned h = 0; h < 4; ++h) {
+    const unsigned sizes[] = {1024, 2048, 4096, 8192, 16384}, hops[] = {64, 128, 256, 512, 1024, 2048};
+    for (unsigned s = 0; s < sizeof(sizes)/sizeof(*sizes); ++s) for (unsigned h = 0; h < sizeof(hops)/sizeof(*hops); ++h) {
+        if ((sizes[s] == 16384 && hops[h] == 64) || hops[h] > sizes[s]) {
+            CHECK(spc_spectrum_configure(sizes[s], hops[h]) != 0);
+            continue;
+        }
         CHECK(spc_spectrum_configure(sizes[s], hops[h]) == 0);
         for (unsigned phase = 0; phase < 3; ++phase) {
             spc_spectrum_reset();
@@ -23,6 +27,7 @@ int main(void) {
                 unsigned n = spc_spectrum_push(count);
                 const float *output = spc_spectrum_output();
                 const unsigned stride = (sizes[s] / 2 + 1) * 2;
+                CHECK(n <= 8);
                 for (unsigned r = 0; r < n; ++r) {
                     CHECK(spc_spectrum_offset(r) + frame == sizes[s] + rows * hops[h]);
                     CHECK(fabs(output[r * stride + 128] - (phase == 2 ? 0.125 : 0.25)) < 0.0001);

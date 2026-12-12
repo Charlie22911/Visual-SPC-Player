@@ -19,10 +19,15 @@ int main() {
         CHECK(parseSettings(serializeSettings(settings)).mapSampling==sampling);
     }
     settings.spectrogram=true; settings.waterfallTemporalMs=150;
-    settings.spectrumPalette=1; settings.spectrumDifference=true; settings.spectrumPreset=4; settings.spectrumFft=4096; settings.spectrumHop=64;
+    settings.spectrumPalette=1; settings.spectrumDifference=true; settings.spectrumPreset=4; settings.spectrumFft=16384; settings.spectrumHop=2048;
+    settings.spectrumFrequencyScale=SpectrumFrequencyScale::Mel;
     auto spectrumSettings=parseSettings(serializeSettings(settings));
+    CHECK(spectrumSettings.spectrumFrequencyScale==SpectrumFrequencyScale::Mel);
+    auto legacySpectrum=settingsJson(settings);
+    legacySpectrum["native"].erase("spectrumFrequencyScale");
+    CHECK(parseSettings(legacySpectrum.dump()).spectrumFrequencyScale==SpectrumFrequencyScale::Linear);
     CHECK(spectrumSettings.spectrumPalette==1);
-    CHECK(spectrumSettings.spectrumDifference && spectrumSettings.spectrumPreset==4 && spectrumSettings.spectrumFft==4096 && spectrumSettings.spectrumHop==64);
+    CHECK(spectrumSettings.spectrumDifference && spectrumSettings.spectrumPreset==4 && spectrumSettings.spectrumFft==16384 && spectrumSettings.spectrumHop==2048);
 
     CHECK(parseSettings(serializeSettings(settings)).spectrogram);
     CHECK(parseSettings(serializeSettings(settings)).waterfallTemporalMs==150);

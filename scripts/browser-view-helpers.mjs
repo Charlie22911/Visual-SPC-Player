@@ -1,11 +1,13 @@
 // Select a renderer variant through the public measurement and representation controls.
 export async function selectMemoryView(page, mode) {
-  const activity = mode.startsWith('activity');
-  const entropy = mode.startsWith('entropy');
-  await page.getByLabel('Memory measurement').selectOption(activity ? 'activity' : entropy ? 'entropy' : 'data');
-  const group = page.locator(`[aria-label="${activity ? 'Activity' : entropy ? 'Entropy' : 'Data'} representation"]`);
+  const voice = mode.startsWith('voice-activity');
+  const activity = voice || mode.startsWith('activity');
+  await page.getByLabel('Memory measurement').selectOption(activity ? 'activity' : mode === 'density' ? 'density' : 'data');
+  if (mode === 'density') return;
+  const group = page.locator(`[aria-label="${activity ? 'Activity' : 'Data'} representation"]`);
   await group.getByRole('button', { name: mode.endsWith('bits') ? 'Bit' : 'Byte', exact: true }).click();
-  if (!activity && !entropy) await page.getByLabel('XOR changes only').setChecked(mode.startsWith('xor'));
+  if (activity) await page.getByLabel('Color activity by').selectOption(voice ? 'voice' : 'access');
+  else await page.getByLabel('XOR changes only').setChecked(mode.startsWith('xor'));
 }
 
 export async function setLibraryOpen(page, open) {

@@ -142,6 +142,7 @@ public:
 	void copy_aram( uint8_t* out ) const;
 	void set_aram_visualizer( uint8_t* read_bitmap, uint8_t* write_bitmap,
 	                          uint8_t* execute_bitmap );
+	void set_voice_trace( uint16_t* masks, uint8_t* pages ) { dsp.set_voice_trace( masks, pages ); }
 	
 private:
 	SPC_DSP dsp;

@@ -39,7 +39,7 @@ public:
     ~Spectrogram();
     Spectrogram(const Spectrogram&) = delete;
     Spectrogram& operator=(const Spectrogram&) = delete;
-    // Supported FFT sizes: 1024/2048/4096; hops: 64/128/256/512.
+    // Power-of-two FFT sizes from 1024 to 16384 and hops from 64 to 2048.
     // A changed configuration clears history and overlap, retaining generation.
     // Unchanged configurations are a no-op; unsupported values return false.
     bool configure(unsigned fftSize, unsigned hopSize);

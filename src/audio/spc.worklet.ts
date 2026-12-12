@@ -29,11 +29,15 @@ type WasmExports = {
   web_spc_render(pointer: number, frames: number): number;
   web_spc_copy_aram(pointer: number, capacity: number): number;
   web_spc_take_activity(pointer: number, capacity: number): number;
+  web_spc_enable_voice_trace?(enabled: number): void;
+  web_spc_take_voice_trace?(pointer: number, capacity: number): number;
   web_spc_copy_state(pointer: number, capacity: number): number;
   web_spc_generated_frames(): number;
   web_spc_generation(): number;
   web_spc_dispose(): void;
 };
+
+import { voiceTraceCapacity } from '../aram/voiceTrace';
 
 const NATIVE_RATE = 32000;
 const RENDER_FRAMES = 512;
@@ -47,6 +51,8 @@ class SpcProcessor extends AudioWorkletProcessor {
   private renderPointer = 0;
   private aramPointer = 0;
   private activityPointer = 0;
+  private voiceTracePointer = 0;
+  private traceVoices = false;
   private statePointer = 0;
   private trackBytes: Uint8Array | null = null;
   private playing = false;
@@ -110,6 +116,8 @@ class SpcProcessor extends AudioWorkletProcessor {
         break;
       case 'view':
         this.requestId = command.requestId;
+        this.traceVoices = command.traceVoices === true;
+        this.wasm?.web_spc_enable_voice_trace?.(+this.traceVoices);
         this.displaySync = command.displaySync === true;
         this.snapshotClock = 0;
         this.snapshotHz = Number.isFinite(command.hz) && command.hz > 0 ? command.hz : 60;
@@ -169,7 +177,9 @@ class SpcProcessor extends AudioWorkletProcessor {
       this.aramPointer = exports.malloc(ARAM_BYTES);
       this.activityPointer = exports.malloc(ACTIVITY_BYTES);
       this.statePointer = exports.malloc(STATE_BYTES);
-      if (!this.renderPointer || !this.aramPointer || !this.activityPointer || !this.statePointer) {
+      this.voiceTracePointer = exports.malloc(voiceTraceCapacity * 2);
+      exports.web_spc_enable_voice_trace?.(+this.traceVoices);
+      if (!this.renderPointer || !this.aramPointer || !this.activityPointer || !this.statePointer || !this.voiceTracePointer) {
         throw new Error('The SPC audio buffers could not be allocated');
       }
       this.renderSamples = Array.from({ length: RENDER_FRAMES + 1 }, (_, frames) =>
@@ -350,6 +360,9 @@ class SpcProcessor extends AudioWorkletProcessor {
       new Uint8Array(wasm.memory.buffer, this.statePointer, STATE_BYTES),
       ARAM_BYTES + ACTIVITY_BYTES,
     );
+    const words = this.traceVoices ? wasm.web_spc_take_voice_trace?.(this.voiceTracePointer, voiceTraceCapacity) ?? 0 : 0;
+    const voiceTrace = this.traceVoices && wasm.web_spc_take_voice_trace
+      ? new Uint16Array(wasm.memory.buffer, this.voiceTracePointer, words).slice() : undefined;
     const state = new DataView(payload, ARAM_BYTES + ACTIVITY_BYTES, STATE_BYTES);
     this.post(
       {
@@ -358,9 +371,9 @@ class SpcProcessor extends AudioWorkletProcessor {
         requestId: this.requestId,
         sequence: state.getUint32(12, true),
         audibleFrame: this.audibleFrame,
-        payload,
+        payload, voiceTrace,
       },
-      [payload],
+      voiceTrace ? [payload, voiceTrace.buffer] : [payload],
     );
   }
 

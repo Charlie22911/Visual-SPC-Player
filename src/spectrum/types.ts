@@ -1,14 +1,26 @@
 export type SpectrumBackend = 'auto' | 'webgl' | 'canvas';
 
+export const spectrumFftSizes = [1024, 2048, 4096, 8192, 16384] as const;
+export const spectrumHopSizes = [64, 128, 256, 512, 1024, 2048] as const;
+export type SpectrumFftSize = typeof spectrumFftSizes[number];
+export type SpectrumHopSize = typeof spectrumHopSizes[number];
+
+export function availableSpectrumHops(fftSize: SpectrumFftSize) {
+  return spectrumHopSizes.filter(hop => hop <= fftSize && (fftSize !== 16384 || hop >= 128));
+}
+
+export const spectrumFrequencyScales = ['linear', 'mel', 'log'] as const;
+export type SpectrumFrequencyScale = typeof spectrumFrequencyScales[number];
+
 export type SpectrumSettings = {
   renderer: SpectrumBackend;
   reuseRows: boolean;
   preset: 'balanced' | 'transient' | 'frequency' | 'raw' | 'custom';
-  fftSize: 1024 | 2048 | 4096;
-  hopSize: 64 | 128 | 256 | 512;
+  fftSize: SpectrumFftSize;
+  hopSize: SpectrumHopSize;
   sampling: 'nearest' | 'smooth' | 'area';
   seconds: 2 | 5 | 10;
-  logarithmic: boolean;
+  frequencyScale: SpectrumFrequencyScale;
   temporal: boolean;
   temporalMs: number;
   difference: boolean;

@@ -293,6 +293,7 @@ inline void SPC_DSP::decode_brr( voice_t* v )
 	int const next_addr = (v->brr_addr + v->brr_offset + 1) & 0xFFFF;
 	#if SPC_ENABLE_ARAM_VISUALIZER
 		visual_mark_read( next_addr );
+		visual_mark_source( next_addr, v->vbit );
 	#endif
 	int nybbles = m.t_brr_byte * 0x100 + m.ram [next_addr];
 	
@@ -425,6 +426,8 @@ inline VOICE_CLOCK( V3b )
 	#if SPC_ENABLE_ARAM_VISUALIZER
 		visual_mark_read( byte_addr );
 		visual_mark_read( v->brr_addr );
+		visual_mark_source( byte_addr, v->vbit );
+		visual_mark_source( v->brr_addr, v->vbit );
 	#endif
 	m.t_brr_byte   = m.ram [byte_addr];
 	m.t_brr_header = m.ram [v->brr_addr]; // brr_addr doesn't need masking
@@ -616,6 +619,8 @@ inline void SPC_DSP::echo_read( int ch )
 		unsigned const address = (m.t_echo_ptr + ch * 2) & 0xFFFF;
 		visual_mark_read( address );
 		visual_mark_read( address + 1 );
+		visual_mark_source( address, 0x100 );
+		visual_mark_source( address + 1, 0x100 );
 	#endif
 	int s = GET_LE16SA( ECHO_PTR( ch ) );
 	// second copy simplifies wrap-around handling
@@ -733,6 +738,8 @@ inline void SPC_DSP::echo_write( int ch )
 			unsigned const address = (m.t_echo_ptr + ch * 2) & 0xFFFF;
 			visual_mark_write( address );
 			visual_mark_write( address + 1 );
+			visual_mark_source( address, 0x100 );
+			visual_mark_source( address + 1, 0x100 );
 		#endif
 		SET_LE16A( ECHO_PTR( ch ), m.t_echo_out [ch] );
 	}

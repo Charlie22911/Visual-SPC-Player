@@ -39,9 +39,9 @@ The state packet is 288 bytes:
 
 The ARAM view contains 65,536 emulator-visible bytes. The final 64 addresses may display the SPC700 IPL ROM overlay when that overlay is active. The copy API cannot mutate emulator state.
 
-The measurement selector offers Activity, Data, and Entropy, each with an independent byte/bit choice. Data also has an XOR control. Map presents byte representations at `x = a & 255`, `y = a >> 8`, producing a 256 × 256 image.
+The measurement selector offers Activity, Data, and Change density. Activity and Data each have an independent byte/bit choice. Data also has an XOR control. Map presents byte representations at `x = a & 255`, `y = a >> 8`, producing a 256 × 256 image.
 
-Bit representations use a 1,024 × 512 image, including Activity, XOR, and per-bit entropy. Each byte has a 4 × 2 tile at `tileX = (a & 255) * 4`, `tileY = (a >> 8) * 2`. The top row contains bits 7, 6, 5, 4 and the bottom row contains bits 3, 2, 1, 0. Activity remains an address-level measurement and repeats the same access kind across all eight bit positions.
+Bit representations use a 1,024 × 512 image, including Activity and XOR. Each byte has a 4 × 2 tile at `tileX = (a & 255) * 4`, `tileY = (a >> 8) * 2`. The top row contains bits 7, 6, 5, 4 and the bottom row contains bits 3, 2, 1, 0. Activity remains an address-level measurement and repeats the same access kind across all eight bit positions.
 
 Activity counters cover one bit per ARAM address for reads, writes, and execution since the previous capture. The worklet copies ARAM and drains activity synchronously, without rendering audio between those operations. Each bitmap describes access during the interval ending at its paired ARAM capture; it does not record the value returned by every individual access. Map can retain activity for the selected persistence duration, including overlays on byte and bit maps. Plain Waterfall Activity ORs access kinds over address buckets and time bands. Overlapping channels blend without changing emulation.
 
@@ -67,14 +67,14 @@ The plot uses integer, half-open address windows. For `C` address buckets, bucke
 | Bits | Fraction set for each bit, ordered 7 through 0 horizontally within each bucket | Latest sampled value |
 | Data Byte with XOR | Mean of raw XOR masks (0–255), plus an any-change flag | OR masks at each address across the band before address reduction |
 | Data Bit with XOR | Changed fraction for each bit position | OR masks at each address across the band before address reduction |
-| Entropy Byte | Weighted mean of aligned 256-byte block entropies (0–8) | Latest sampled value |
-| Entropy Bit | Weighted mean of each bit position's entropy in aligned 256-byte blocks (0–1) | Latest sampled value |
+| Change density | Fraction of covered bytes that differ from the previous capture | Fraction of bytes observed changing at least once in the time band |
+| Activity by voice | Union of DSP voice and echo masks in the address bucket | Union across the time band |
 
-Byte entropy is Shannon entropy over byte frequencies, from 0 to 8 bits per byte. Bit entropy computes `-p log2(p) - (1-p) log2(1-p)` independently for positions 7 through 0, where `p` is the fraction of bytes with that bit set. A fixed position gives 0, and an equally split position gives 1. Both analysis windows remain 256 bytes at every zoom; a single-byte bucket shows values for the containing block. Numeric rulers and hover/tap readings expose the measurements. These spatial frequency measures do not identify randomness, code, or audio samples.
+During voice tracing, the DSP records a nine-bit source mask per accessed address. Eight bits identify BRR readers and the ninth identifies shared echo accesses. The core drains touched 64-byte pages at capture time. Presentation coalesces source masks with bitwise OR before converting them to colors. The inspector reports SRCN from the capture at the end of the interval.
 
 XOR requires a continuous retained predecessor. Map uses `current[a] ^ previous[a]`, rendered as a byte value or eight changed-bit indicators. Waterfall ORs all available consecutive XOR masks per address within a band before spatial averaging; this retains observed changes that reverse within that band. Changes that reverse between captures cannot be observed. Missing coverage and unavailable baselines use the gap color rather than a valid zero value.
 
-`WaterfallRenderer` keeps a plot-sized logical canvas, shifts completed bands with a self-blit, and recomposes intervals touched by new records. Parameter changes rebuild from newest data first in cancellable animation-frame chunks. The per-chunk target is `min(4,500/displayHz)` milliseconds; one band can exceed that target. Reduced numeric rows and entropy blocks use a 16 MiB LRU cache, keyed by the byte or bit calculation as well as record ID. XOR bands combine raw masks before reduction; evicted predecessors cannot be recovered from cached results. Inspection overlays do not repaint the history canvas.
+`WaterfallRenderer` keeps a plot-sized logical canvas, shifts completed bands with a self-blit, and recomposes intervals touched by new records. Parameter changes rebuild from newest data first in cancellable animation-frame chunks. The per-chunk target is `min(4,500/displayHz)` milliseconds; one band can exceed that target. Reduced numeric rows use a 16 MiB LRU cache, keyed by the byte or bit calculation as well as record ID. XOR bands combine raw masks before reduction; evicted predecessors cannot be recovered from cached results. Inspection overlays do not repaint the history canvas.
 
 ## Audio
 

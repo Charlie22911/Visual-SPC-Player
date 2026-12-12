@@ -7,6 +7,7 @@
 #define SPC_DSP_H
 
 #include "blargg_common.h"
+#include <stdint.h>
 
 #ifndef SPC_ENABLE_ARAM_VISUALIZER
 #define SPC_ENABLE_ARAM_VISUALIZER 0
@@ -78,6 +79,7 @@ public:
 	void copy_visual_state( uint8_t registers [register_count],
 	                        visual_voice_t voices [voice_count] ) const;
 	void set_aram_visualizer( uint8_t* read_bitmap, uint8_t* write_bitmap );
+	void set_voice_trace( uint16_t* masks, uint8_t* pages );
 
 	// Returns non-zero if new key-on events occurred since last call
 	bool check_kon();
@@ -140,6 +142,9 @@ private:
 	#if SPC_ENABLE_ARAM_VISUALIZER
 		uint8_t* visual_read_bitmap;
 		uint8_t* visual_write_bitmap;
+		uint16_t* voice_trace_masks = 0;
+		uint8_t* voice_trace_pages = 0;
+		void visual_mark_source( unsigned addr, unsigned mask );
 		void visual_mark_read( unsigned addr );
 		void visual_mark_write( unsigned addr );
 	#endif
@@ -292,7 +297,27 @@ inline void SPC_DSP::set_aram_visualizer(
 	#endif
 }
 
+inline void SPC_DSP::set_voice_trace( uint16_t* masks, uint8_t* pages )
+{
+	#if SPC_ENABLE_ARAM_VISUALIZER
+		voice_trace_masks = masks;
+		voice_trace_pages = pages;
+	#else
+		(void) masks;
+		(void) pages;
+	#endif
+}
+
 #if SPC_ENABLE_ARAM_VISUALIZER
+inline void SPC_DSP::visual_mark_source( unsigned addr, unsigned mask )
+{
+	if ( voice_trace_masks )
+	{
+		addr &= 0xFFFFu;
+		voice_trace_masks [addr] |= mask;
+		voice_trace_pages [addr >> 6] = 1;
+	}
+}
 inline void SPC_DSP::visual_mark_read( unsigned addr )
 {
 	if ( visual_read_bitmap )

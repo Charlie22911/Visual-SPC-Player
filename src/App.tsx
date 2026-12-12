@@ -91,6 +91,7 @@ export default function App() {
   const [activityUnit, setActivityUnit] = useState(initialSettings.settings.activityUnit);
   const [dataUnit, setDataUnit] = useState(initialSettings.settings.dataUnit);
   const [dataXor, setDataXor] = useState(initialSettings.settings.dataXor);
+  const [activityColor, setActivityColor] = useState(initialSettings.settings.activityColor ?? 'access');
   const [entropyUnit, setEntropyUnit] = useState(initialSettings.settings.entropyUnit);
   const [geometry, setGeometry] = useState(initialSettings.settings.geometry);
   const [waterfallSeconds, setWaterfallSeconds] = useState(initialSettings.settings.waterfallSeconds);
@@ -116,6 +117,7 @@ export default function App() {
   );
   const [palette, setPalette] = useState<PalettePreset>(initialSettings.settings.palette);
   const [tab, setTab] = useState<Tab>('aram');
+  const traceVoices = tab === 'aram' && mode === 'activity' && activityColor === 'voice';
   const [playing, setPlaying] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -179,7 +181,7 @@ export default function App() {
       setAramMode: (nextMode) => new Promise<void>((resolve) => {
         if (nextMode === 'bytes' || nextMode === 'bits' || nextMode === 'xor') {
           setMode('data'); setDataUnit(nextMode === 'bits' ? 'bit' : 'byte'); setDataXor(nextMode === 'xor');
-        } else setMode(nextMode);
+        } else setMode(nextMode === 'entropy' ? 'density' : nextMode);
         setTab('aram');
         requestAnimationFrame(() => resolve());
       }),
@@ -272,10 +274,10 @@ export default function App() {
   }, [engine, volume]);
 
   useEffect(() => {
-    // Every snapshot contains both ARAM values and activity. Changing the
-    // client-side palette/mode must not invalidate an in-flight memory frame.
-    if (loaded) expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display');
-  }, [engine, hz, loaded]);
+    // Keep the regular capture stream when only display controls change.
+    // A source trace transition starts a new capture interval.
+    if (loaded) expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display', traceVoices);
+  }, [engine, hz, loaded, traceVoices]);
 
   const listing = useMemo(() => listLibraryDirectory(entries, folder, query), [entries, folder, query]);
   const breadcrumbs = useMemo(() => {
@@ -407,7 +409,7 @@ export default function App() {
 
   const currentSettings = (): AppSettings => ({
     mode,
-    activityUnit, dataUnit, dataXor, entropyUnit,
+    activityUnit, activityColor, dataUnit, dataXor, entropyUnit,
     geometry,
     waterfallSeconds,
     mapSampling, waterfallSampling, waterfallTemporal, waterfallTemporalMs, spectrum,
@@ -445,6 +447,7 @@ export default function App() {
       const imported = parseSettingsFile(await file.text());
       setMode(imported.mode);
       setActivityUnit(imported.activityUnit);
+      setActivityColor(imported.activityColor ?? 'access');
       setDataUnit(imported.dataUnit); setDataXor(imported.dataXor); setEntropyUnit(imported.entropyUnit);
       setGeometry(imported.geometry);
       setWaterfallSeconds(imported.waterfallSeconds);
@@ -542,7 +545,7 @@ export default function App() {
       visualStream.latest = null;
       presentation.clear();
       lastUiUpdate.current = 0;
-      expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display');
+      expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display', traceVoices);
       setMetadata(nextMetadata);
       retryEntry.current = null;
       setSelectedId(entry.id);
@@ -609,7 +612,7 @@ export default function App() {
               visualStream.latest = null;
               presentation.clear();
               lastUiUpdate.current = 0;
-              expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display');
+              expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display', traceVoices);
             }).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
           }} disabled={!loaded}><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="2" d="M5 8a8 8 0 1 1-1 7M5 3v6h6" /></svg></button>
           <label className="volume" title={`Volume: ${Math.round(volume * 100)}%`}><span className="sr-only">Volume</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3z" /><path fill="none" stroke="currentColor" strokeWidth="1.7" d={volume > 0 ? 'M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14' : 'm16 9 6 6m0-6-6 6'} /></svg>
@@ -778,7 +781,7 @@ export default function App() {
             ))}
           </nav>
           <div className={`view-content${tab === 'aram' || tab === 'spectrogram' ? ' aram-view-content' : ''}`}>
-            {tab === 'aram' && <AramPanel footerTarget={footerTarget} mapSampling={mapSampling} onMapSamplingChange={next => { setMapSampling(next); setSettingsSaveStatus(''); }} waterfallSampling={waterfallSampling} onWaterfallSamplingChange={next => { setWaterfallSampling(next); setSettingsSaveStatus(''); }} waterfallTemporal={waterfallTemporal} onWaterfallTemporalChange={next => { setWaterfallTemporal(next); setSettingsSaveStatus(''); }} waterfallTemporalMs={waterfallTemporalMs} onWaterfallTemporalMsChange={next => { setWaterfallTemporalMs(next); setSettingsSaveStatus(''); }} activityUnit={activityUnit} onActivityUnitChange={(next) => { setActivityUnit(next); setSettingsSaveStatus(''); }} mode={mode} onModeChange={(next) => { setMode(next); setSettingsSaveStatus(''); }} dataUnit={dataUnit} dataXor={dataXor} entropyUnit={entropyUnit} onDataUnitChange={(next) => { setDataUnit(next); setSettingsSaveStatus(''); }} onDataXorChange={(next) => { setDataXor(next); setSettingsSaveStatus(''); }} onEntropyUnitChange={(next) => { setEntropyUnit(next); setSettingsSaveStatus(''); }} geometry={geometry} onGeometryChange={(next) => { setGeometry(next); setSettingsSaveStatus(''); }} waterfallSeconds={waterfallSeconds} onWaterfallSecondsChange={(next) => { setWaterfallSeconds(next); setSettingsSaveStatus(''); }} activityByteBackground={activityByteBackground} onActivityByteBackgroundChange={(next) => { setActivityByteBackground(next); setSettingsSaveStatus(''); }} history={memoryHistory} playing={playing} snapshot={snapshot} stream={visualStream} generation={expectedGeneration.current} palette={palette} activityPersistence={activityPersistence} activityPersistenceMilliseconds={activityPersistenceMilliseconds} refreshRate={hz} displayHz={detectedDisplayHz} />}
+            {tab === 'aram' && <AramPanel activityColor={activityColor} onActivityColorChange={value => { setActivityColor(value); setSettingsSaveStatus(''); }} footerTarget={footerTarget} mapSampling={mapSampling} onMapSamplingChange={next => { setMapSampling(next); setSettingsSaveStatus(''); }} waterfallSampling={waterfallSampling} onWaterfallSamplingChange={next => { setWaterfallSampling(next); setSettingsSaveStatus(''); }} waterfallTemporal={waterfallTemporal} onWaterfallTemporalChange={next => { setWaterfallTemporal(next); setSettingsSaveStatus(''); }} waterfallTemporalMs={waterfallTemporalMs} onWaterfallTemporalMsChange={next => { setWaterfallTemporalMs(next); setSettingsSaveStatus(''); }} activityUnit={activityUnit} onActivityUnitChange={(next) => { setActivityUnit(next); setSettingsSaveStatus(''); }} mode={mode} onModeChange={(next) => { setMode(next); setSettingsSaveStatus(''); }} dataUnit={dataUnit} dataXor={dataXor} entropyUnit={entropyUnit} onDataUnitChange={(next) => { setDataUnit(next); setSettingsSaveStatus(''); }} onDataXorChange={(next) => { setDataXor(next); setSettingsSaveStatus(''); }} onEntropyUnitChange={(next) => { setEntropyUnit(next); setSettingsSaveStatus(''); }} geometry={geometry} onGeometryChange={(next) => { setGeometry(next); setSettingsSaveStatus(''); }} waterfallSeconds={waterfallSeconds} onWaterfallSecondsChange={(next) => { setWaterfallSeconds(next); setSettingsSaveStatus(''); }} activityByteBackground={activityByteBackground} onActivityByteBackgroundChange={(next) => { setActivityByteBackground(next); setSettingsSaveStatus(''); }} history={memoryHistory} playing={playing} snapshot={snapshot} stream={visualStream} generation={expectedGeneration.current} palette={palette} activityPersistence={activityPersistence} activityPersistenceMilliseconds={activityPersistenceMilliseconds} refreshRate={hz} displayHz={detectedDisplayHz} />}
             {tab === 'voices' && <VoicesPanel stream={visualStream} generation={expectedGeneration.current} onError={setError} />}
             {tab === 'dsp' && <DspPanel stream={visualStream} generation={expectedGeneration.current} onError={setError} />}
             {tab === 'spectrogram' && <SpectrogramPanel engine={engine} settings={spectrum} onSettingsChange={next => { setSpectrum(next); setSettingsSaveStatus(''); }} refreshRate={hz} displayHz={detectedDisplayHz} footerTarget={footerTarget} />}

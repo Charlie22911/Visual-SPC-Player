@@ -114,7 +114,7 @@ int main() {
     CHECK(referenceSpectrumPowerAt(rows, view, view.width - 1, 0).power == 0);
 
     // Log frequency uses the original 20 Hz..16 kHz mapping at pixel centres.
-    view = config(); view.fftSize = 1024; view.width = 7; view.logarithmic = true;
+    view = config(); view.fftSize = 1024; view.width = 7; view.frequencyScale = SpectrumFrequencyScale::Log;
     rows = {row(256, 0, 513)};
     for (unsigned bin = 0; bin < 513; ++bin) rows.front().power[bin] = static_cast<float>(bin);
     for (unsigned x = 0; x < view.width; ++x) {

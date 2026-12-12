@@ -1,4 +1,5 @@
 #include "PlayerWidgets.h"
+#include "model/VoiceTrace.h"
 #include "WorkspaceLayout.h"
 #include <algorithm>
 #include <cmath>
@@ -83,7 +84,8 @@ void drawVoiceTable(std::span<const uint8_t, 128> voices) {
     ImGui::TableHeadersRow();
     for (unsigned voice = 0; voice < 8; ++voice) {
         const auto* v = voices.data() + voice * 16;
-        ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::Text("%u", voice + 1);
+        ImGui::TableNextRow(); ImGui::TableNextColumn();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(voiceColors[voice]), "%u", voice + 1);
         ImGui::TableNextColumn(); ImGui::Text("%d", static_cast<int8_t>(v[0]));
         ImGui::TableNextColumn(); ImGui::Text("%d", static_cast<int8_t>(v[1]));
         ImGui::TableNextColumn(); ImGui::Text("$%04X", word(v + 2));

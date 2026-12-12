@@ -24,6 +24,7 @@ public:
     bool setPlaying(bool playing);
     bool setVolume(float volume);
     bool setCaptureRate(uint32_t numerator, uint32_t denominator);
+    bool setVoiceTrace(bool enabled);
     bool popRetired(spc_native_instance*& instance);
     bool popAnchor(ClockAnchor& anchor);
     CaptureQueue& captures() noexcept;

@@ -81,6 +81,20 @@ int main(int argc, char**) {
         renderer.upload(*capture,previous.get(),capture->access,*persistence,{});
         renderer.draw({Measurement::Data,true,true,false},0,false,1,1,0,0,0.5f);
         CHECK(renderer.readback()[0]==paletteTables[0][1][0]); // Other bit lane changed.
+        renderer.draw({Measurement::Density,false,false,false},0,false,1,1,0,0,0.5f);
+        CHECK(renderer.readback()[0]==paletteTables[0][2][64]); // One of four bytes changed.
+        auto masks = std::make_unique<VoiceMasks>();
+        (*masks)[0] = 1; (*masks)[1] = 4; (*masks)[2] = 256;
+        renderer.upload(*capture, previous.get(), capture->access, *persistence, {}, masks.get());
+        ViewConfig voiceView{Measurement::Activity,false,false,false,0,65536,256,true,0};
+        renderer.draw(voiceView,0,false);
+        auto voicePixels = renderer.readback();
+        CHECK(voicePixels[0]==voiceColors[0] && voicePixels[1]==voiceColors[2] && voicePixels[2]==0xffcae14d);
+        renderer.draw(voiceView,0,false,1,1,0,0,0.5f);
+        CHECK(renderer.readback()[0]==0xfff9f5f1); // A footprint containing both voices.
+        voiceView.voiceFilter=4;
+        renderer.draw(voiceView,0,false,1,1,0,0,0.5f);
+        CHECK(renderer.readback()[0]==voiceColors[2]);
         // GPU timestamps are consumed only in this fixture, never in the UI.
         for(float scale : {0.75f,0.01f}) {
             Microsoft::WRL::ComPtr<ID3D11Query> disjoint,begin,end;

@@ -33,7 +33,7 @@ std::vector<float> Metrics::entropy(const std::array<uint8_t, 65536>& ram, bool 
     }
     return output;
 }
-ReducedRow Metrics::reduce(const HistoryRecord& record, const HistoryRecord* previous, const ViewConfig& config) const {
+ReducedRow Metrics::reduce(const HistoryRecord& record, const HistoryRecord* previous, const ViewConfig& config, const VoiceMasks* mergedVoices, bool densityMask) const {
     const unsigned lanes = config.bits ? 8 : 1;
     // Validate all dimensions before sizing buffers.
     bucketRange(config.start, config.span, config.columns, 0);
@@ -42,10 +42,17 @@ ReducedRow Metrics::reduce(const HistoryRecord& record, const HistoryRecord* pre
     row.anyChange.resize(config.columns * lanes);
     row.recordId = record.id;
     const bool xorMode = config.measurement == Measurement::Data && config.changesOnly;
-    row.valid = !xorMode || previous;
+    const bool density = config.measurement == Measurement::Density;
+    row.valid = (!(xorMode || density) || previous || densityMask);
     if (!row.valid) return row;
     if (config.measurement == Measurement::Activity && config.underlay) row.background.resize(row.values.size());
     const auto entropies = config.measurement == Measurement::Entropy ? entropy(record.ram, config.bits) : std::vector<float>{};
+    std::unique_ptr<VoiceMasks> voices;
+    if (config.voiceActivity && !mergedVoices) {
+        voices = std::make_unique<VoiceMasks>();
+        mergeVoiceTrace(record.voiceTrace, *voices);
+        mergedVoices = voices.get();
+    }
     for (unsigned x = 0; x < config.columns; ++x) {
         const auto [begin, end] = bucketRange(config.start, config.span, config.columns, x);
         const double count = end - begin;
@@ -64,13 +71,15 @@ ReducedRow Metrics::reduce(const HistoryRecord& record, const HistoryRecord* pre
         uint32_t byteSum = 0;
         std::array<uint32_t, 8> bitSums{};
         for (auto a = begin; a < end; ++a) {
-            const auto data = xorMode ? record.ram[a] ^ previous->ram[a] : record.ram[a];
+            const auto data = density ? (densityMask ? record.ram[a] != 0 : record.ram[a] != previous->ram[a])
+                : xorMode ? record.ram[a] ^ previous->ram[a] : record.ram[a];
             if (config.measurement == Measurement::Activity) {
                 const unsigned mask = 1u << (a & 7);
                 const auto index = a >> 3;
                 access |= (record.access[index] & mask ? 1u : 0u) |
                     (record.access[8192 + index] & mask ? 2u : 0u) |
                     (record.access[16384 + index] & mask ? 4u : 0u);
+                if (mergedVoices) access |= static_cast<unsigned>((*mergedVoices)[a]) << 3;
             }
             if (config.bits) {
                 for (unsigned lane = 0; lane < 8; ++lane) bitSums[lane] += (data >> (7 - lane)) & 1;
@@ -93,7 +102,7 @@ ReducedRow Metrics::reduce(const HistoryRecord& record, const HistoryRecord* pre
 }
 const ReducedRow& Metrics::cached(const HistoryRecord& record, const HistoryRecord* previous, const ViewConfig& config) const {
     const RowKey key{record.id, previous ? previous->id : 0, config.start, config.span, config.columns,
-        config.measurement, config.bits, config.changesOnly, config.underlay};
+        config.measurement, config.bits, config.changesOnly, config.underlay, config.voiceActivity};
     if (const auto found = rowIndex_.find(key); found != rowIndex_.end()) {
         rows_.splice(rows_.begin(), rows_, found->second);
         return found->second->second;
@@ -118,7 +127,7 @@ ReducedRow Metrics::band(const History& history, const ViewConfig& config, doubl
     const auto& records = history.records();
     auto first = std::upper_bound(records.begin(), records.end(), begin,
         [](double f, const auto& record) { return f < static_cast<double>(record->nativeFrame); });
-    const bool xorMode = config.measurement == Measurement::Data && config.changesOnly;
+    const bool xorMode = (config.measurement == Measurement::Data && config.changesOnly) || config.measurement == Measurement::Density;
     auto masks = xorMode ? std::make_unique<HistoryRecord>() : nullptr;
     const HistoryRecord* last = nullptr;
     for (auto i = first; i != records.end() && (*i)->id <= selected->id; ++i) {
@@ -142,7 +151,7 @@ ReducedRow Metrics::band(const History& history, const ViewConfig& config, doubl
     }
     if (last && xorMode) {
         auto plain = config; plain.changesOnly = false;
-        masks->id = last->id; result = reduce(*masks, nullptr, plain);
+        masks->id = last->id; result = reduce(*masks, nullptr, plain, nullptr, plain.measurement == Measurement::Density);
     } else if (last) result = cached(*last, history.previous(*last), config);
     return result;
 }

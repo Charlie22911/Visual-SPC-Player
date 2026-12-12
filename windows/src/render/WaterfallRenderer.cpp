@@ -35,7 +35,7 @@ void WaterfallRenderer::configure(const ViewConfig& config, unsigned height, uns
     const bool geometry = width != width_ || height != height_;
     const bool changed = geometry || seconds != seconds_ || config.start != config_.start ||
         config.span != config_.span || config.columns != config_.columns || config.bits != config_.bits ||
-        config.measurement != config_.measurement || config.changesOnly != config_.changesOnly || config.underlay != config_.underlay;
+        config.measurement != config_.measurement || config.changesOnly != config_.changesOnly || config.underlay != config_.underlay || config.voiceActivity != config_.voiceActivity;
     config_ = config; seconds_ = seconds;
     if (geometry) {
         context_->OMSetRenderTargets(0, nullptr, nullptr);
@@ -162,7 +162,7 @@ void WaterfallRenderer::draw(unsigned palette, unsigned sampling, unsigned outpu
         outputWidth_=ow; outputHeight_=oh;
     }
     const ShaderConfig config{static_cast<uint32_t>(config_.measurement), config_.bits, config_.changesOnly, config_.underlay,
-        std::min(palette, 4u), temporal ? 1u : 0u, temporalMs ? std::max(1u, static_cast<unsigned>(std::round(temporalMs * height_ / (seconds_ * 1000.0)))) : 1u, height_, static_cast<uint32_t>(newestBand_ % height_), width_, ow, oh};
+        std::min(palette, 4u), temporal ? 1u : 0u, temporalMs ? std::max(1u, static_cast<unsigned>(std::round(temporalMs * height_ / (seconds_ * 1000.0)))) : 1u, height_, static_cast<uint32_t>(newestBand_ % height_), width_, ow, oh, config_.voiceActivity, config_.voiceFilter, 0, 0};
     context_->UpdateSubresource(constants_.Get(), 0, nullptr, &config, 0, 0);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(ow), static_cast<float>(oh), 0, 1};
     context_->RSSetViewports(1, &viewport); context_->RSSetState(nullptr);

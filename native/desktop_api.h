@@ -19,6 +19,7 @@ enum {
     SPC_NATIVE_ABI_VERSION = 1,
     SPC_NATIVE_ARAM_BYTES = 65536,
     SPC_NATIVE_ACTIVITY_BYTES = 24576,
+    SPC_NATIVE_VOICE_TRACE_WORDS = 1024 * 65,
     SPC_NATIVE_STATE_BYTES = 288
 };
 typedef enum {
@@ -32,6 +33,8 @@ typedef struct spc_native_instance spc_native_instance;
  * Allocation/destruction stay inside the implementation. Use the destroy API
  * for opaque handles. No exception crosses this ABI. */
 SPC_API uint32_t spc_native_abi_version(void);
+SPC_API void spc_native_enable_voice_trace(spc_native_instance*, int enabled);
+SPC_API uint32_t spc_native_take_voice_trace(spc_native_instance*, uint16_t* out, uint32_t capacity);
 SPC_API spc_native_instance* spc_native_create(void);
 SPC_API void spc_native_destroy(spc_native_instance*);
 /* Load only a staging handle. Invalid arguments/images leave it unchanged. */

@@ -11,7 +11,7 @@ export type WorkletCommand =
   | { type: 'pause'; commandId: number; paused: boolean }
   | { type: 'restart'; loadId: number }
   | { type: 'volume'; gain: number }
-  | { type: 'view'; requestId: number; mode: AramMode; hz: number; displaySync?: boolean }
+  | { type: 'view'; requestId: number; mode: AramMode; hz: number; displaySync?: boolean; traceVoices?: boolean }
   | { type: 'spectrum'; epoch: number; port: MessagePort | null }
   | { type: 'recycle'; buffer: ArrayBuffer };
 
@@ -19,7 +19,7 @@ export type WorkletEvent =
   | { type: 'ready'; sampleRate: number; abiVersion: number }
   | { type: 'loaded'; loadId: number; generation: number; paused: boolean }
   | { type: 'state'; commandId?: number; playing: boolean; paused: boolean; generation: number; audibleFrame: number; contextTime?: number; droppedSnapshots: number }
-  | { type: 'snapshot'; generation: number; requestId: number; sequence: number; audibleFrame: number; payload: ArrayBuffer }
+  | { type: 'snapshot'; generation: number; requestId: number; sequence: number; audibleFrame: number; payload: ArrayBuffer; voiceTrace?: Uint16Array<ArrayBuffer> }
   | { type: 'error'; loadId?: number; fatal?: boolean; message: string };
 
 // Presentation-only access union. The worklet payload retains the original

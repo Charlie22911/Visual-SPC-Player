@@ -3,8 +3,9 @@ import { applySpectrumPreset, defaultSpectrumSettings, normalizeSpectrumSettings
 
 test('spectrum presets match native analysis and display defaults', () => {
   expect(defaultSpectrumSettings.fftSize).toBe(2048);
+  expect(defaultSpectrumSettings.temporal).toBe(false);
   expect(applySpectrumPreset('transient', defaultSpectrumSettings)).toMatchObject({ fftSize: 1024, hopSize: 64, temporal: false });
-  expect(applySpectrumPreset('frequency', defaultSpectrumSettings)).toMatchObject({ fftSize: 4096, hopSize: 256, temporal: true });
+  expect(applySpectrumPreset('frequency', defaultSpectrumSettings)).toMatchObject({ fftSize: 4096, hopSize: 256, temporal: false });
   expect(applySpectrumPreset('raw', defaultSpectrumSettings)).toMatchObject({ fftSize: 2048, hopSize: 256, sampling: 'nearest', temporal: false });
   expect(applySpectrumPreset('balanced', { ...defaultSpectrumSettings, difference: true, seconds: 10 })).toMatchObject({ difference: true, seconds: 10 });
 });

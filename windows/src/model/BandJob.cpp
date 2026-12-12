@@ -15,18 +15,21 @@ BandJob::BandJob(const History& history, const ViewConfig& config, double begin,
     for (auto i = first; i != records.end() && (*i)->id <= endpoint_; ++i) {
         const auto& record = **i;
         if (record.intervalBegin >= end) break;
-        if (!record.continuous || (config.changesOnly && !history.previous(record))) continue;
+        if (!record.continuous || ((config.changesOnly || config.measurement == Measurement::Density) && !history.previous(record))) continue;
+        if (config.voiceActivity && !record.voiceTraceCaptured) continue;
         records_.push_back(record.id);
     }
     if (records_.empty()) { done_ = true; return; }
-    if (config.measurement == Measurement::Activity || config.changesOnly) merged_ = std::make_unique<HistoryRecord>();
-    offset_ = config.changesOnly ? config.start : 0;
+    const bool changes = config.changesOnly || config.measurement == Measurement::Density;
+    if (config.measurement == Measurement::Activity || changes) merged_ = std::make_unique<HistoryRecord>();
+    if (config.voiceActivity) voices_ = std::make_unique<VoiceMasks>();
+    offset_ = changes ? config.start : 0;
 }
 bool BandJob::step(const History& history, const Metrics& metrics, std::chrono::steady_clock::time_point deadline) {
     if (done_) return true;
     if (std::chrono::steady_clock::now() >= deadline) return false;
     if (merged_) {
-        const bool changes = config_.measurement == Measurement::Data && config_.changesOnly;
+        const bool changes = config_.changesOnly || config_.measurement == Measurement::Density;
         const auto count = changes ? config_.start + config_.span : 24576u;
         while (record_ < records_.size()) {
             const auto* current = history.get(records_[record_]);
@@ -36,7 +39,11 @@ bool BandJob::step(const History& history, const Metrics& metrics, std::chrono::
             if (changes) for (auto a = offset_; a < end; ++a) merged_->ram[a] |= current->ram[a] ^ previous->ram[a];
             else for (auto a = offset_; a < end; ++a) merged_->access[a] |= current->access[a];
             offset_ = end;
-            if (offset_ == count) { ++record_; offset_ = changes ? config_.start : 0; }
+            if (offset_ == count) {
+                if (voices_) mergeVoiceTrace(current->voiceTrace, *voices_);
+                ++record_;
+                offset_ = changes ? config_.start : 0;
+            }
             if (std::chrono::steady_clock::now() >= deadline) return false;
         }
     }
@@ -46,7 +53,7 @@ bool BandJob::step(const History& history, const Metrics& metrics, std::chrono::
         auto plain = config_; plain.changesOnly = false;
         if (plain.measurement == Measurement::Activity) merged_->ram = ending->ram;
         merged_->id = ending->id;
-        result_ = metrics.reduce(*merged_, nullptr, plain);
+        result_ = metrics.reduce(*merged_, nullptr, plain, voices_.get(), plain.measurement == Measurement::Density);
     } else result_ = metrics.reduce(*ending, history.previous(*ending), config_);
     done_ = true; return true;
 }

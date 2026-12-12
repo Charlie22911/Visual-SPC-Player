@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef } from 'react';
 import { setLiveText, subscribeLiveState, type LiveStateProps } from './liveState';
 
+import { voiceColors } from '../aram/palettes';
+
 const envelopeNames = ['Release', 'Attack', 'Decay', 'Sustain'];
 const headers = ['Voice', 'L', 'R', 'Pitch', 'BRR', 'Source', 'Envelope', 'ADSR', 'Gain', 'ENVX', 'OUTX', 'Mode', 'KON/KOFF/ENDX'];
 // Monospace ch units reserve the widest header or legal value, plus padding.
@@ -45,7 +47,7 @@ export function VoicesPanel({ stream, generation, onError }: LiveStateProps) {
           <colgroup>{columnCharacters.map((characters, index) => <col key={index} style={{ width: `calc(${characters}ch + 1.5em)` }} />)}</colgroup>
           <thead><tr>{headers.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
           <tbody>{Array.from({ length: 8 }, (_, index) => (
-            <tr key={index}><td>{index + 1}</td>{headers.slice(1).map((label, column) => (
+            <tr key={index}><td style={{ color: `rgb(${voiceColors[index].slice(0, 3).join(',')})` }}>{index + 1}</td>{headers.slice(1).map((label, column) => (
               <td key={label}>{column === 5 ? <><div className="meter-label"><span className="voice-envelope-value">$000</span></div><div className="meter"><i style={{ width: '0%' }} /></div></> : '—'}</td>
             ))}</tr>
           ))}</tbody>

@@ -4,19 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAX_FFT = 4096, MAX_BINS = 2049, MAX_ROWS = 8 };
+enum { MAX_ROWS = 8 };
 static unsigned size = 0, hop = 0, write_at = 0, available = 0, since_row = 0;
 static kiss_fftr_cfg fft;
 static int16_t pcm[1024];
-static float window[MAX_FFT], left[MAX_FFT], right[MAX_FFT], input[MAX_FFT];
-static kiss_fft_cpx output[MAX_BINS], left_output[MAX_BINS];
-static float rows[MAX_ROWS * MAX_BINS * 2], window_sum;
+static float window[SPC_SPECTRUM_MAX_FFT], left[SPC_SPECTRUM_MAX_FFT], right[SPC_SPECTRUM_MAX_FFT], input[SPC_SPECTRUM_MAX_FFT];
+static kiss_fft_cpx output[SPC_SPECTRUM_MAX_BINS], left_output[SPC_SPECTRUM_MAX_BINS];
+static float rows[MAX_ROWS * SPC_SPECTRUM_MAX_BINS * 2], window_sum;
 static unsigned offsets[MAX_ROWS];
 
 void spc_spectrum_reset(void) { write_at = available = since_row = 0; }
 int spc_spectrum_configure(unsigned fft_size, unsigned hop_size) {
-    if ((fft_size != 1024 && fft_size != 2048 && fft_size != 4096) ||
-        (hop_size != 64 && hop_size != 128 && hop_size != 256 && hop_size != 512)) return -1;
+    if (!spc_spectrum_valid_config(fft_size, hop_size)) return -1;
     kiss_fftr_cfg replacement = kiss_fftr_alloc((int)fft_size, 0, NULL, NULL);
     if (!replacement) return -2;
     if (fft) kiss_fftr_free(fft);

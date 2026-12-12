@@ -3,16 +3,17 @@ import { createPortal } from 'react-dom';
 import type { Snapshot } from '../audio/protocol';
 import type { VisualStream } from '../audio/visualStream';
 import type { MemoryHistory } from './history';
+import { describeVoiceAccess } from './voiceTrace';
 import { formatAddress } from './mapping';
 import type { PalettePreset } from './palettes';
-import { isActivityMode, isBitMode, isEntropyMode, isXorMode, type AramMode, type WaterfallSeconds, type MemorySampling } from './types';
+import { isActivityMode, isBitMode, isEntropyMode, isVoiceMode, isXorMode, type AramMode, type WaterfallSeconds, type MemorySampling } from './types';
 import type { DrawStats, MemoryViewHandle } from './viewTypes';
 import { WaterfallRenderer } from './waterfallRenderer';
 import { columnRange, fitWindow, oneToOneWindow, panWindow, plotColumns, resizeWindow, zoomWindow, type AddressWindow } from './waterfallViewport';
 
 export type WaterfallInfo = { columns: number; window: AddressWindow; retainedSeconds: number; cacheBytes: number; payloadBytes: number; error: string };
-type Props = { active: boolean; mode: AramMode; activityByteBackground: boolean; seconds: WaterfallSeconds; palette: PalettePreset; stream: VisualStream; generation: number; history: MemoryHistory; displayHz: number | null; onStats(stats: DrawStats): void; onInfo(info: WaterfallInfo): void; waterfallSampling?: MemorySampling; waterfallTemporal?: boolean; waterfallTemporalMs?: number; inspectorTarget?: HTMLElement | null };
-export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function WaterfallView({ active, mode, activityByteBackground, seconds, palette, stream, generation, history, displayHz, onStats, onInfo, waterfallSampling = 'nearest', waterfallTemporal = false, waterfallTemporalMs = 50, inspectorTarget }, ref) {
+type Props = { active: boolean; mode: AramMode; voiceFilter?: number; activityByteBackground: boolean; seconds: WaterfallSeconds; palette: PalettePreset; stream: VisualStream; generation: number; history: MemoryHistory; displayHz: number | null; onStats(stats: DrawStats): void; onInfo(info: WaterfallInfo): void; waterfallSampling?: MemorySampling; waterfallTemporal?: boolean; waterfallTemporalMs?: number; inspectorTarget?: HTMLElement | null };
+export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function WaterfallView({ active, mode, voiceFilter = 0, activityByteBackground, seconds, palette, stream, generation, history, displayHz, onStats, onInfo, waterfallSampling = 'nearest', waterfallTemporal = false, waterfallTemporalMs = 50, inspectorTarget }, ref) {
   const plot = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<WaterfallRenderer | null>(null);
   const [canvasFallback, setCanvasFallback] = useState(false);
@@ -75,7 +76,7 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
     destination.width = Math.round(width * dpr); destination.height = height;
     destination.style.width = `${width}px`; destination.style.height = `${height / dpr}px`;
     destination.dataset.renderer = view.accelerated ? 'webgl2' : 'canvas2d';
-    view.configure({ mode, window, columns, height, framesPerBand: seconds * 32000 / height, palette, activityByteBackground: isActivityMode(mode) && activityByteBackground, sampling: waterfallSampling, temporal: waterfallTemporal, temporalMs: waterfallTemporalMs });
+    view.configure({ mode, voiceFilter, window, columns, height, framesPerBand: seconds * 32000 / height, palette, activityByteBackground: isActivityMode(mode) && activityByteBackground, sampling: waterfallSampling, temporal: waterfallTemporal, temporalMs: waterfallTemporalMs });
     selected.current = null; if (crosshair.current) crosshair.current.hidden = true;
     if (inspector.current) inspector.current.textContent = 'Hover or tap to inspect an address and time interval';
     const budget = Math.min(4, 500 / (displayHz ?? 60));
@@ -123,7 +124,7 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
       stats.current = { count: 0, total: 0, max: 0, since: now }; updateInfo();
     }, 1000);
     return () => { stopped = true; work.port1.close(); work.port2.close(); off(); clearInterval(timer); if (job.current) cancelAnimationFrame(job.current); job.current = 0; };
-  }, [active, mode, activityByteBackground, seconds, palette, stream, generation, history, columns, width, height, size.width, size.height, window, displayHz, onStats, onInfo, dpr, waterfallSampling, waterfallTemporal, waterfallTemporalMs, canvasFallback]);
+  }, [active, mode, voiceFilter, activityByteBackground, seconds, palette, stream, generation, history, columns, width, height, size.width, size.height, window, displayHz, onStats, onInfo, dpr, waterfallSampling, waterfallTemporal, waterfallTemporalMs, canvasFallback]);
   useEffect(() => () => renderer.current?.dispose(), []);
   const localPoint = (event: React.PointerEvent<HTMLDivElement>) => { const rect = event.currentTarget.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top }; };
   const inspect = (point: { x: number; y: number }) => {
@@ -133,15 +134,17 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
     const [a, b] = columnRange(window, columns, result.column);
     const address = b - a === 1 ? formatAddress(a) : `${formatAddress(a)}–${formatAddress(b - 1)} (${b - a} bytes)`;
     const time = `${Math.max(0, result.startFrame / 32000).toFixed(3)}–${Math.max(0, result.endFrame / 32000).toFixed(3)} s`;
-    let value = !result.row.valid ? isXorMode(mode) && result.recordId !== null ? 'Baseline unavailable' : 'No retained sample' :
+    let value = !result.row.valid ? (isXorMode(mode) || mode === 'density') && result.recordId !== null ? 'Baseline unavailable' : 'No retained sample' :
       mode === 'bytes' || mode === 'xor' ? `${mode === 'xor' ? 'XOR ' : ''}${b - a === 1 ? `$${Math.round(result.value).toString(16).toUpperCase().padStart(2, '0')}` : `Mean ${result.value.toFixed(2)}`}` :
       mode === 'bits' || mode === 'xor-bits' ? `Bit ${7 - result.lane}: ${(result.value * 100).toFixed(1)}% ${mode === 'xor-bits' ? 'changed' : 'set'}` :
+      mode === 'density' ? `${(result.value * 100).toFixed(1)}% of bytes changed` :
+      isVoiceMode(mode) ? describeVoiceAccess(result.value, result.recordId === null ? undefined : history.get(result.recordId)?.payload) :
       mode === 'entropy-bits' ? `Bit ${7 - result.lane}: ${result.value.toFixed(3)} bits · 256-byte windows` :
       mode === 'entropy' ? `${result.value.toFixed(3)} bits/byte · 256-byte windows` :
       [result.value & 1 ? 'Read' : '', result.value & 2 ? 'Write' : '', result.value & 4 ? 'Execute' : ''].filter(Boolean).join(' + ') || 'No access';
     if (isEntropyMode(mode) && b - a === 1) value += ` · ${formatAddress(a & 0xff00)}–${formatAddress((a & 0xff00) + 255)}`;
     if (result.row.valid && result.byteValue !== undefined) value += b - a === 1 ? ` · $${Math.round(result.byteValue).toString(16).toUpperCase().padStart(2, '0')}` : ` · Mean ${result.byteValue.toFixed(2)}`;
-    if (result.row.valid && mode === 'activity-bits') value += result.row.bitValues
+    if (result.row.valid && isActivityMode(mode) && isBitMode(mode)) value += result.row.bitValues
       ? ` · Bit ${7 - result.lane}: ${(result.row.bitValues[result.lane * columns + result.column] * 100).toFixed(1)}% set`
       : ` · Bit ${7 - result.lane} (address access)`;
     inspector.current.textContent = `${address} · ${time} · ${value}`;

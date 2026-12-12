@@ -80,7 +80,7 @@ try {
       return { count: history.count, payloadBytes: history.payloadBytes };
     });
     assert(capture.count >= 2401 && capture.count <= 2402);
-    const modes = name === 'desktop' ? ['bytes', 'activity', 'activity-bits', 'bits', 'xor', 'xor-bits', 'entropy', 'entropy-bits'] : ['bytes'];
+    const modes = name === 'desktop' ? ['bytes', 'activity', 'activity-bits', 'bits', 'xor', 'xor-bits', 'density'] : ['bytes'];
     for (const mode of modes) {
       await selectMemoryView(page, mode);
       let height;

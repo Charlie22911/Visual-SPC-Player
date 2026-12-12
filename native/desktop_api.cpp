@@ -39,6 +39,12 @@ int spc_native_render(spc_native_instance* instance, int16_t* out, uint32_t fram
 uint64_t spc_native_generated_frames(const spc_native_instance* instance) {
     return instance ? software_spc_generated_frames(instance->backend) : 0;
 }
+void spc_native_enable_voice_trace(spc_native_instance* instance, int enabled) {
+    if (instance) software_spc_enable_voice_trace(instance->backend, enabled != 0);
+}
+uint32_t spc_native_take_voice_trace(spc_native_instance* instance, uint16_t* out, uint32_t capacity) {
+    return instance ? static_cast<uint32_t>(software_spc_take_voice_trace(instance->backend, out, capacity)) : 0;
+}
 int spc_native_capture(spc_native_instance* instance,
     uint8_t* aram, uint32_t aram_capacity, uint8_t* activity, uint32_t activity_capacity,
     uint8_t* state, uint32_t state_capacity, uint32_t generation, uint32_t sequence) {

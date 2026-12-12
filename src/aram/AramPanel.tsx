@@ -6,12 +6,13 @@ import type { VisualizerRate } from '../settings';
 import type { MemoryHistory } from './history';
 import { MapView } from './MapView';
 import { WaterfallView, type WaterfallInfo } from './WaterfallView';
-import { bytePalette, metricPalette, type PalettePreset } from './palettes';
-import { ARAM_MEASUREMENTS, renderingMode, isBitMode, isXorMode, isEntropyMode, type AramMeasurement, type DataUnit, type AramGeometry, type WaterfallSeconds, type MemorySampling } from './types';
+import { bytePalette, metricPalette, voiceColors, type PalettePreset } from './palettes';
+import { ARAM_MEASUREMENTS, renderingMode, isBitMode, isXorMode, isVoiceMode, type AramMeasurement, type DataUnit, type AramGeometry, type WaterfallSeconds, type MemorySampling } from './types';
 import type { DrawStats, MemoryViewHandle } from './viewTypes';
 type Props = {
   mode: AramMeasurement; onModeChange(mode: AramMeasurement): void; geometry: AramGeometry; onGeometryChange(geometry: AramGeometry): void;
   activityUnit: DataUnit; onActivityUnitChange(unit: DataUnit): void;
+  activityColor?: 'access' | 'voice'; onActivityColorChange?(color: 'access' | 'voice'): void;
   dataUnit: DataUnit; dataXor: boolean; entropyUnit: DataUnit;
   onDataUnitChange(unit: DataUnit): void; onDataXorChange(enabled: boolean): void; onEntropyUnitChange(unit: DataUnit): void;
   waterfallSeconds: WaterfallSeconds; onWaterfallSecondsChange(seconds: WaterfallSeconds): void;
@@ -27,6 +28,8 @@ type Props = {
 export function AramPanel(props: Props) {
   const { mode, geometry, palette, history } = props;
   const renderMode = renderingMode(props);
+  const [voiceFilter, setVoiceFilter] = useState(0);
+  const voiceMode = isVoiceMode(renderMode);
   const backgroundLabel = props.activityUnit === 'bit' ? 'Show bits underneath' : 'Show bytes underneath';
   const map = useRef<MemoryViewHandle>(null), waterfall = useRef<MemoryViewHandle>(null);
   const [stats, setStats] = useState<DrawStats>({ rate: 0, averageMs: 0, maxMs: 0 });
@@ -36,7 +39,7 @@ export function AramPanel(props: Props) {
   const onInfo = useCallback((next: WaterfallInfo) => setInfo(next), []);
   const controls = () => geometry === 'map' ? map.current : waterfall.current;
   const gradient = useMemo(() => `linear-gradient(90deg, ${Array.from({ length: 16 }, (_, i) => {
-    const color = mode === 'entropy' ? metricPalette(i / 15, palette) : bytePalette(i * 17, palette);
+    const color = mode === 'density' ? metricPalette(i / 15, palette) : bytePalette(i * 17, palette);
     return `rgb(${color[0]} ${color[1]} ${color[2]}) ${i / 15 * 100}%`;
   }).join(', ')})`, [mode, palette]);
   const latest = history.latest(), baseline = latest ? history.previous(latest) : null;
@@ -45,11 +48,14 @@ export function AramPanel(props: Props) {
     <div className="panel-toolbar">
       <div className="measurement-controls">
         <div className="segmented" aria-label="Memory geometry">{(['map', 'waterfall'] as const).map(value => <button key={value} className={geometry === value ? 'active' : ''} aria-pressed={geometry === value} onClick={() => props.onGeometryChange(value)}>{value === 'map' ? 'Map' : 'Waterfall'}</button>)}</div>
-        <select aria-label="Memory measurement" value={mode} onChange={event => props.onModeChange(event.target.value as AramMeasurement)}>{ARAM_MEASUREMENTS.map(value => <option value={value} key={value}>{value === 'data' ? 'Data' : value === 'activity' ? 'Activity' : 'Entropy'}</option>)}</select>
-        <div className="segmented" aria-label={`${mode === 'activity' ? 'Activity' : mode === 'data' ? 'Data' : 'Entropy'} representation`}>{(['byte', 'bit'] as const).map(unit => {
-          const selected = (mode === 'activity' ? props.activityUnit : mode === 'data' ? props.dataUnit : props.entropyUnit) === unit;
-          return <button key={unit} className={selected ? 'active' : ''} aria-pressed={selected} onClick={() => mode === 'activity' ? props.onActivityUnitChange(unit) : mode === 'data' ? props.onDataUnitChange(unit) : props.onEntropyUnitChange(unit)}>{unit === 'byte' ? 'Byte' : 'Bit'}</button>;
-        })}</div>
+        <select aria-label="Memory measurement" value={mode} onChange={event => props.onModeChange(event.target.value as AramMeasurement)}>{ARAM_MEASUREMENTS.map(value => <option value={value} key={value}>{value === 'data' ? 'Data' : value === 'activity' ? 'Activity' : 'Change density'}</option>)}</select>
+        {mode !== 'density' && <div className="segmented" aria-label={`${mode === 'activity' ? 'Activity' : 'Data'} representation`}>{(['byte', 'bit'] as const).map(unit => {
+          const selected = (mode === 'activity' ? props.activityUnit : props.dataUnit) === unit;
+          return <button key={unit} className={selected ? 'active' : ''} aria-pressed={selected} onClick={() => mode === 'activity' ? props.onActivityUnitChange(unit) : props.onDataUnitChange(unit)}>{unit === 'byte' ? 'Byte' : 'Bit'}</button>;
+        })}</div>}
+        {mode === 'activity' && props.onActivityColorChange && <select aria-label="Color activity by" value={props.activityColor ?? 'access'} onChange={event => props.onActivityColorChange?.(event.target.value as 'access' | 'voice')}>
+          <option value="access">Access type</option><option value="voice">DSP voice</option>
+        </select>}
         {mode === 'data' && <label className="activity-byte-toggle" title="Show the mask of bits changed since the preceding continuous capture"><input type="checkbox" aria-label="XOR changes only" checked={props.dataXor} onChange={event => props.onDataXorChange(event.target.checked)} />XOR</label>}
         {mode === 'activity' && <label className="activity-byte-toggle" title="Darkened data at the interval's end with all address activity during that interval; activity trails are bypassed"><input type="checkbox" aria-label={backgroundLabel} checked={props.activityByteBackground} onChange={event => props.onActivityByteBackgroundChange(event.target.checked)} />{backgroundLabel}</label>}
         {geometry === 'waterfall' && <select aria-label="Waterfall time span" value={props.waterfallSeconds} onChange={event => props.onWaterfallSecondsChange(Number(event.target.value) as WaterfallSeconds)}>{[2, 5, 10].map(value => <option key={value} value={value}>{value} s</option>)}</select>}
@@ -58,8 +64,8 @@ export function AramPanel(props: Props) {
       </div>
       <div className="zoom-controls"><button onClick={() => controls()?.zoom(0.8)} aria-label="Zoom out">−</button><button onClick={() => controls()?.fit()}>Fit</button><button onClick={() => controls()?.oneToOne()}>1:1</button><button onClick={() => controls()?.zoom(1.25)} aria-label="Zoom in">+</button></div>
     </div>
-    <MapView ref={map} active={geometry === 'map'} memoryHistory={history} onStats={onStats} {...props} mode={renderMode} inspectorTarget={props.footerTarget ? inspectorTarget : null} />
-    <WaterfallView ref={waterfall} active={geometry === 'waterfall'} mode={renderMode} activityByteBackground={props.activityByteBackground} seconds={props.waterfallSeconds} palette={palette} history={history} stream={props.stream} generation={props.generation} displayHz={props.displayHz} onStats={onStats} onInfo={onInfo} waterfallSampling={props.waterfallSampling} waterfallTemporal={props.waterfallTemporal} waterfallTemporalMs={props.waterfallTemporalMs} inspectorTarget={props.footerTarget ? inspectorTarget : null} />
+    <MapView ref={map} active={geometry === 'map'} memoryHistory={history} onStats={onStats} {...props} mode={renderMode} voiceFilter={voiceFilter} inspectorTarget={props.footerTarget ? inspectorTarget : null} />
+    <WaterfallView ref={waterfall} active={geometry === 'waterfall'} mode={renderMode} voiceFilter={voiceFilter} activityByteBackground={props.activityByteBackground} seconds={props.waterfallSeconds} palette={palette} history={history} stream={props.stream} generation={props.generation} displayHz={props.displayHz} onStats={onStats} onInfo={onInfo} waterfallSampling={props.waterfallSampling} waterfallTemporal={props.waterfallTemporal} waterfallTemporalMs={props.waterfallTemporalMs} inspectorTarget={props.footerTarget ? inspectorTarget : null} />
     {(() => { const footer = <div className="aram-footer">{props.footerTarget && <div className="aram-footer-inspector" ref={setInspectorTarget} />}<div className="visual-status">
       <span className="live-status">{props.playing ? 'Live' : 'Paused'} · {stats.rate} draws/s</span>
       <span>Target · {props.refreshRate === 'display' ? `${props.displayHz ?? '…'} Hz display` : `${props.refreshRate} Hz`}</span>
@@ -68,8 +74,10 @@ export function AramPanel(props: Props) {
       {history.error && <span role="status">{history.error}</span>}
     </div>
     <div className="legend" aria-label="Visualizer legend">
-      {mode === 'activity' ? <><span><i className="read" />Read</span><span><i className="write" />Write</span><span><i className="execute" />Execute</span><span>Overlaps blend</span></> :
-        mode === 'entropy' ? <><div className="entropy-scale"><div className="value-gradient" style={{ background: gradient }} /><div className="scale-ticks">{[0, .25, .5, .75, 1].map(t => <span key={t}>{(t * (props.entropyUnit === 'bit' ? 1 : 8)).toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>)}</div></div><span>{props.entropyUnit === 'bit' ? 'bits per position · 0 = fixed · 1 = equal 0s and 1s' : 'bits/byte · 0 = repeated value · 8 = maximum diversity'}</span><span>256-byte blocks · hover or tap for values</span></> :
+      {voiceMode ? <>{voiceColors.map((color, index) => <button key={index} className="voice-legend-button" type="button" aria-pressed={voiceFilter === 1 << index} onClick={() => setVoiceFilter(voiceFilter === 1 << index ? 0 : 1 << index)} aria-label={`Isolate voice ${index + 1}`}>
+        <i style={{ backgroundColor: `rgb(${color.slice(0, 3).join(',')})` }} />V{index + 1}
+      </button>)}<span>White · multiple voices</span><span>Teal · shared echo</span><span>Gray · other accesses</span></> : mode === 'activity' ? <><span><i className="read" />Read</span><span><i className="write" />Write</span><span><i className="execute" />Execute</span><span>Overlaps blend</span></> :
+        mode === 'density' ? <><span>0%</span><span className="value-gradient" style={{ background: gradient }} /><span>100% of bytes changed</span><span>{geometry === 'waterfall' ? 'Changes observed in each time band' : 'Compared with the previous capture'}</span></> :
         isBitMode(renderMode) ? <><span><i className="bit-off" />0</span><span><i className="bit-on" />1</span><span>{geometry === 'map' ? 'MSB → LSB in each 4 × 2 byte tile' : 'Bit 7 → 0 left to right per bucket · 1:1 = one pixel per bit'}</span></> :
         <><span>$00</span><span className="value-gradient" style={{ background: gradient }} /><span>$FF</span></>}
       {geometry === 'waterfall' && mode === 'data' && !props.dataXor && props.dataUnit === 'byte' && <span>Bucket mean · latest sampled value{props.waterfallTemporal ? ` · ${props.waterfallTemporalMs ?? 50} ms causal filter` : ''}</span>}
@@ -77,7 +85,7 @@ export function AramPanel(props: Props) {
       {mode === 'activity' && props.activityUnit === 'bit' && <span>Accesses apply to the whole byte · {geometry === 'map' ? 'Bit 7 → 0 in each 4 × 2 tile' : 'Bit 7 → 0 per bucket · 1:1 = one pixel per bit'}</span>}
       {isXorMode(renderMode) && <span>XOR mask · {geometry === 'waterfall' ? 'all changed bits in each time band' : 'consecutive captures'} · 0 = unchanged</span>}
       {isXorMode(renderMode) && geometry === 'map' && !baseline && <span>Baseline unavailable</span>}
-      {geometry === 'map' && !isXorMode(renderMode) && !isEntropyMode(renderMode) && !(mode === 'activity' && props.activityByteBackground) && props.activityPersistence && <span>Activity trail · {props.activityPersistenceMilliseconds.toLocaleString()} ms</span>}
+      {geometry === 'map' && !isXorMode(renderMode) && mode !== 'density' && !voiceMode && !(mode === 'activity' && props.activityByteBackground) && props.activityPersistence && <span>Activity trail · {props.activityPersistenceMilliseconds.toLocaleString()} ms</span>}
     </div></div>; return props.footerTarget ? createPortal(footer, props.footerTarget) : footer; })()}
   </section>;
 }

@@ -33,7 +33,7 @@ The packager fails if the application has more than one main script or styleshee
 
 - Open the file directly from disk and confirm there are no missing application assets.
 - Select one SPC file, begin playback, pause, resume, and restart.
-- Confirm Activity, Data, and Entropy update in both Byte and Bit representations, with matching Activity backgrounds and Data XOR.
+- Confirm Change density updates and that Activity and Data support Byte and Bit representations, matching Activity backgrounds, voice colors, and Data XOR.
 - Open a nested folder library and navigate through its subfolders.
 - Save and restore settings. Export settings, change a setting, then import the exported file.
 - Save a library, close the tab, reopen the same standalone file, and restore the library.

@@ -20,7 +20,7 @@ class AudioSource {
     uint64_t intervalBegin_ = 0;
     uint64_t sourceBase_ = 0;
     float volume_ = 0.8f, gain_ = 0, gainTarget_ = 0, gainStep_ = 0;
-    bool playing_ = false;
+    bool playing_ = false, traceVoices_ = false;
     void ramp(float target) noexcept;
     bool capture() noexcept;
     bool feed(std::size_t frames) noexcept;
@@ -29,6 +29,7 @@ public:
     spc_native_instance* replace(spc_native_instance*, uint32_t generation) noexcept;
     bool setCaptureRate(uint32_t numerator, uint32_t denominator) noexcept;
     void setPlaying(bool playing) noexcept;
+    void setVoiceTrace(bool enabled) noexcept;
     void setVolume(float volume) noexcept;
     void reconfigure(unsigned outputRate); // endpoint stopped; may allocate
     bool silent() const noexcept { return gain_ == 0 && rampRemaining_ == 0; }

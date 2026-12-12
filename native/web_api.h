@@ -30,6 +30,8 @@ int web_spc_prepare(const uint8_t *image, uint32_t bytes, int clear_echo);
 int web_spc_commit_prepared(void);
 int web_spc_render(int16_t *out, uint32_t stereo_frames);
 int web_spc_copy_aram(uint8_t *out, uint32_t capacity);
+void web_spc_enable_voice_trace(int enabled);
+uint32_t web_spc_take_voice_trace(uint16_t *out, uint32_t capacity);
 int web_spc_take_activity(uint8_t *out, uint32_t capacity);
 int web_spc_copy_state(uint8_t *out, uint32_t capacity);
 double web_spc_generated_frames(void);

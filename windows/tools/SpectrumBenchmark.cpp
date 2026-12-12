@@ -1,5 +1,6 @@
 #include "render/SpectrumReference.h"
 #include "model/SpectrumColors.h"
+#include "spectrum/spectrum.h"
 #include "../vendor/json/json.hpp"
 #include <algorithm>
 #include <array>
@@ -72,7 +73,7 @@ public:
         std::vector<uint32_t> pixels(static_cast<size_t>(w) * h, SpectrumReferenceUnavailableColor);
         std::vector<unsigned> lows(w), highs(w);
         std::vector<double> fractions(w);
-        const auto frequency = [&](double fraction) { return config.logarithmic ? 20 * std::pow(800.0, fraction) : 16000 * fraction; };
+        const auto frequency = [&](double fraction) { return spectrumFrequency(fraction, config.frequencyScale); };
         for (unsigned x = 0; x < w; ++x) {
             lows[x] = std::min(last, static_cast<unsigned>(frequency(double(x) / w) * config.fftSize / 32000));
             highs[x] = std::clamp(static_cast<unsigned>(std::ceil(frequency(double(x + 1) / w) * config.fftSize / 32000)), lows[x] + 1, bins);
@@ -230,8 +231,8 @@ int main(int argc, char** argv) {
             if (argument == "--help") {
                 std::cout << "CPU spectrogram baseline (synthetic rows; no audio, GPU, upload or Present).\n"
                     "--quick --samples N --warmup N --budget-seconds N --width N --height N\n"
-                    "--seconds 0.5,2,5,10 --history-seconds 0.5,2,5,10 --fft 1024|2048|4096\n"
-                    "--hop 64|128|256|512 --sampling nearest|smooth|area --temporal-ms 0..200\n"
+                    "--seconds 0.5,2,5,10 --history-seconds 0.5,2,5,10 --fft 1024|2048|4096|8192|16384\n"
+                    "--hop 64|128|256|512|1024|2048 --sampling nearest|smooth|area --temporal-ms 0..200\n"
                     "--log --difference --palette 0..2 --refresh-target HZ --output .local/file.json\n";
                 std::cout << "--analysis (also measure KISS FFT packing/FFT/power for 1024/2048/4096, hop64/256)\n"
                     "--analysis-only (skip the image baseline)\n";
@@ -241,15 +242,15 @@ int main(int argc, char** argv) {
             else if (argument == "--warmup") warmup = unsignedValue(value(), 0, 100);
             else if (argument == "--width") width = unsignedValue(value(), 1, 7680);
             else if (argument == "--height") height = unsignedValue(value(), 1, 4320);
-            else if (argument == "--fft") config.fftSize = unsignedValue(value(), 1024, 4096);
-            else if (argument == "--hop") config.hopSize = unsignedValue(value(), 64, 512);
+            else if (argument == "--fft") config.fftSize = unsignedValue(value(), 1024, SPC_SPECTRUM_MAX_FFT);
+            else if (argument == "--hop") config.hopSize = unsignedValue(value(), 64, 2048);
             else if (argument == "--seconds") windows = numberList(value());
             else if (argument == "--history-seconds") histories = numberList(value());
             else if (argument == "--budget-seconds") budgetSeconds = std::stod(value());
             else if (argument == "--refresh-target") refreshTarget = std::stod(value());
             else if (argument == "--temporal-ms") { config.temporalMs = unsignedValue(value(), 0, 200); config.temporal = config.temporalMs != 0; }
             else if (argument == "--palette") config.palette = unsignedValue(value(), 0, 2);
-            else if (argument == "--log") config.logarithmic = true;
+            else if (argument == "--log") config.frequencyScale = SpectrumFrequencyScale::Log;
             else if (argument == "--difference") config.difference = true;
             else if (argument == "--analysis") measureAnalysis = true;
             else if (argument == "--analysis-only") { measureAnalysis = true; analysisOnly = true; }
@@ -262,8 +263,7 @@ int main(int argc, char** argv) {
                 else throw std::invalid_argument("Unknown sampling mode");
             } else throw std::invalid_argument("Unknown argument: " + argument);
         }
-        if ((config.fftSize != 1024 && config.fftSize != 2048 && config.fftSize != 4096) ||
-            (config.hopSize != 64 && config.hopSize != 128 && config.hopSize != 256 && config.hopSize != 512))
+        if (!spc_spectrum_valid_config(config.fftSize, config.hopSize))
             throw std::invalid_argument("Unsupported FFT/hop");
         if (!std::isfinite(budgetSeconds) || budgetSeconds <= 0 || budgetSeconds > 3600 ||
             !std::isfinite(refreshTarget) || refreshTarget <= 0 || refreshTarget > 1000)
@@ -319,7 +319,7 @@ int main(int argc, char** argv) {
                 report["results"].push_back({{"width", config.width}, {"height", config.height}, {"seconds", seconds},
                     {"historySeconds", historySeconds}, {"fftSize", config.fftSize}, {"hopSize", config.hopSize},
                     {"sampling", config.sampling}, {"temporal", config.temporal}, {"temporalMs", config.temporalMs},
-                    {"logarithmic", config.logarithmic}, {"difference", config.difference}, {"palette", config.palette},
+                    {"logarithmic", config.frequencyScale == SpectrumFrequencyScale::Log}, {"difference", config.difference}, {"palette", config.palette},
                     {"floorDb", config.floorDb}, {"ceilingDb", config.ceilingDb}, {"mediaFrame", config.mediaFrame},
                     {"rows", rows.size()}, {"rowPayloadBytes", rowPayload}, {"outputBytes", pixels.size() * sizeof(uint32_t)},
                     {"occupiedPixelFraction", double(coldMetrics.occupiedPixels) / pixels.size()},

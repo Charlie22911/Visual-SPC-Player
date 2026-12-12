@@ -22,12 +22,12 @@ try{
   }
   const finish=async r=>{for(let i=0;i<1000&&r.stats().pending;++i){r.update(2);await new Promise(resolve=>requestAnimationFrame(resolve));}if(r.stats().pending)throw new Error('Projection backlog did not drain');};
   let cases=0;
-  for(const sampling of ['nearest','smooth','area'])for(const logarithmic of [false,true])for(const temporal of [false,true])for(const difference of [false,true]){
-   const settings={...defaultSpectrumSettings,reuseRows:false,fftSize:1024,hopSize:hop,seconds:2,sampling,logarithmic,temporal,temporalMs:200,difference};
+  for(const sampling of ['nearest','smooth','area'])for(const frequencyScale of ['linear','mel','log'])for(const temporal of [false,true])for(const difference of [false,true]){
+   const settings={...defaultSpectrumSettings,reuseRows:false,fftSize:1024,hopSize:hop,seconds:2,sampling,frequencyScale,temporal,temporalMs:200,difference};
    gpu.configure(settings,width,height);cpu.configure(settings,width,height);
    if(!cases)for(const f of frames){gpu.upload(f);cpu.upload(f);}
    await finish(gpu);await finish(cpu);
-   for(const slot of [0,1,20,79]){const actual=gpu.readProjected(slot),expected=cpu.readProjected(slot);for(let x=0;x<width;++x){const tolerance=Math.max(1e-18,Math.abs(expected[x])*2e-5);if(Math.abs(actual[x]-expected[x])>tolerance)throw new Error(`Numeric parity ${sampling} ${logarithmic} ${temporal} ${difference} slot${slot} x${x}: ${actual[x]} vs ${expected[x]}`);}}
+   for(const slot of [0,1,20,79]){const actual=gpu.readProjected(slot),expected=cpu.readProjected(slot);for(let x=0;x<width;++x){const tolerance=Math.max(1e-18,Math.abs(expected[x])*2e-5);if(Math.abs(actual[x]-expected[x])>tolerance)throw new Error(`Numeric parity ${sampling} ${frequencyScale} ${temporal} ${difference} slot${slot} x${x}: ${actual[x]} vs ${expected[x]}`);}}
    const audible=frames.at(-1).nativeFrame+63;gpu.draw(audible,1);cpu.draw(audible,1);
    const actual=new Uint8Array(width*height*4);gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,actual);
    const expected=cpuCanvas.getContext('2d').getImageData(0,0,width,height).data;
@@ -36,6 +36,20 @@ try{
   }
   const before=gpu.stats();for(let i=0;i<120;++i)gpu.draw(frames.at(-1).nativeFrame+i*2,1);const after=gpu.stats();
   if(after.projected!==before.projected||after.uploaded!==before.uploaded)throw new Error('Drawing reprocessed retained spectrum rows');
+  const fftSize=16384,hopSize=1024,bins=fftSize/2+1;
+  const large={...defaultSpectrumSettings,fftSize,hopSize,frequencyScale:'log'};
+  gpu.configure(large,width,height);
+  cpu.configure(large,width,height);
+  const values=new Float32Array(bins*2);
+  // Adjacent bass bins span the sampled center at this narrow test width.
+  for(let bin=61;bin<=67;++bin)values[bin*2]=1;
+  const bass={epoch:2,generation:2,sequence:1,segment:1,nativeFrame:fftSize,bins,values};
+  gpu.upload(bass);cpu.upload(bass);
+  await finish(gpu);await finish(cpu);
+  const expectedBass=cpu.readProjected(0),actualBass=gpu.readProjected(0);
+  if(Math.max(...expectedBass)<=0)throw new Error('Large FFT bass bin did not project');
+  for(let x=0;x<width;++x)if(Math.abs(expectedBass[x]-actualBass[x])>2e-5)
+   throw new Error('Large FFT logarithmic projection differs between GPU and Canvas');
   gpu.dispose();cpu.dispose();return{adapter,cases,drawsWithoutNewAnalysis:120};
  });
  await writeFile(artifactPath('spectrum-gpu-browser.json'),JSON.stringify(report,null,2));console.log(report);

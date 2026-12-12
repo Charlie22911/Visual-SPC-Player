@@ -1,5 +1,6 @@
 #pragma once
 #include "audio/SpectrumTap.h"
+#include "spectrum/spectrum.h"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -15,8 +16,8 @@ struct SpectrumStamp {
 };
 struct SpectrumResult {
     SpectrumStamp stamp;
-    std::array<float, 2049> power{};
-    std::array<float, 2049> difference{};
+    std::array<float, SPC_SPECTRUM_MAX_BINS> power{};
+    std::array<float, SPC_SPECTRUM_MAX_BINS> difference{};
 };
 using SpectrumResultQueue = SpscRing<SpectrumResult, 128>;
 

@@ -11,6 +11,7 @@ class BandJob {
     std::vector<uint64_t> records_;
     std::size_t record_ = 0, offset_ = 0;
     std::unique_ptr<HistoryRecord> merged_;
+    std::unique_ptr<VoiceMasks> voices_;
     ReducedRow result_;
     bool done_ = false;
 public:

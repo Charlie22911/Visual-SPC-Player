@@ -14,7 +14,7 @@ Selected music stays on your device. No music is bundled with the application.
 
 For a portable copy, [download Visual-SPC-Player.html](https://github.com/Charlie22911/Visual-SPC-Player/releases/latest/download/Visual-SPC-Player.html) and open it in your browser.
 
-For Windows, [download Visual-SPC-Player.exe](https://github.com/Charlie22911/Visual-SPC-Player/releases/download/v0.2.1/Visual-SPC-Player.exe). The portable executable includes About, license texts, and an exportable copy of the complete matching source. See the [Windows guide](docs/windows.md) for usage and rebuilding.
+For Windows, [download Visual-SPC-Player.exe](https://github.com/Charlie22911/Visual-SPC-Player/releases/latest/download/Visual-SPC-Player.exe). The portable executable includes About, license texts, and an exportable copy of the complete matching source. See the [Windows guide](docs/windows.md) for usage and rebuilding.
 
 **SNEStronizer** is music by **AceMan** from **Resistance's TwistIT** SNES / Super Famicom demo. Visit the [TwistIT repository](https://github.com/ResistanceVault/demo-twistit) or [view the SPC on GitHub](https://github.com/ResistanceVault/demo-twistit/blob/master/data/SNEStronizer.spc).
 
@@ -22,11 +22,11 @@ For Windows, [download Visual-SPC-Player.exe](https://github.com/Charlie22911/Vi
 
 - Open individual `.spc` files or browse a searchable folder library.
 - Play through an AudioWorklet in the browser or WASAPI on Windows, with sample-rate conversion.
-- Inspect all 64 KiB of ARAM as Activity, Data, or Entropy.
+- Inspect all 64 KiB of ARAM as Activity, Data, or Change density.
 - Switch between a 2D Map and a scrolling Waterfall, with zoom down to individual bytes or bits.
 - Choose Byte or Bit representations, show matching data beneath Activity, and use XOR to highlight captured changes.
 - Apply Nearest, Smooth, or Area sampling to Map and Waterfall, with optional causal temporal filtering for Waterfall data.
-- Open the separate Spectrogram tab for stereo audio power, analysis presets, adjustable FFT/hop, palettes, sampling, smoothing, and phase-sensitive stereo difference. In browser Settings, choose Auto, WebGL 2, or Canvas. Canvas reuses rendered rows by default and scrolls in whole-pixel steps.
+- Open the separate Spectrogram tab for stereo audio power, analysis presets, FFT sizes from 1024 to 16384, adjustable hop, Linear/Mel/Log frequency scales, palettes, sampling, smoothing, and phase-sensitive stereo difference. In browser Settings, choose Auto, WebGL 2, or Canvas. Canvas reuses rendered rows by default and scrolls in whole-pixel steps.
 - Inspect all eight DSP voices, 128 DSP registers, and ID666 track metadata.
 - Collapse or pin the floating library and inspect usage, licenses, and source in About.
 - Save and export settings, measure snapshot cadence, and cache the hosted app for offline use.
@@ -97,11 +97,13 @@ In **Data**, choose **Byte** or **Bit**. Enable **XOR** to show only the bits th
 
 Waterfall places recent samples at the top and older samples below. **Fit** covers the full address space; **1:1** shows one byte per column, or one pixel per bit in Bit representations. Bits 7 through 0 appear left to right in each address bucket, with every row representing one time band. At wider address ranges, bit brightness shows the fraction of bytes in the bucket with that bit set. Its 2, 5, and 10 second windows use playback time, so changing the visualizer rate does not change the scrolling speed. Hover or tap to inspect an address bucket, bit, and time interval. Each geometry keeps its own zoom while you switch between them.
 
-**Entropy → Byte** measures byte diversity in aligned 256-byte blocks: 0 means one repeated value; 8 bits per byte means all 256 values occur equally often. **Entropy → Bit** measures each bit position separately in those blocks: 0 means that position is fixed; 1 means equal numbers of zeros and ones. The numeric scale explains the colors, and hovering or tapping shows the value and contributing block. Entropy measures value frequencies, so a repeating pattern can also have high entropy.
+**Change density** shows the percentage of bytes that changed. Map compares consecutive captures. Waterfall counts a byte once per time band if any captured comparison shows a change, including a change that returns to its original value. Dark gaps indicate a missing comparison. Use Area sampling to see the percentage across a Map pixel’s address footprint.
 
-Waterfall combines activity by access kind and shows the latest byte, bit, or entropy values in each time band. With XOR enabled, it combines changed-bit masks at each address across the band before reducing address buckets, preserving captured changes that return to their original value. Dark gaps indicate missing retained data or an unavailable XOR baseline.
+Waterfall combines activity by access kind and shows the latest byte or bit values in each time band. With XOR enabled, it combines changed-bit masks at each address across the band before reducing address buckets, preserving captured changes that return to their original value. Dark gaps indicate missing retained data or an unavailable XOR baseline.
 
 In **Activity**, choose **Byte** or **Bit**, then enable **Show bytes underneath** or **Show bits underneath** for the corresponding darkened background beneath read, write, and execute indicators. Each displayed interval retains all accesses during that interval and shows the data captured at its end. Accesses apply to the whole byte, so the Bit view repeats an address's activity across all eight bit positions. Activity coverage is the same with or without the background, including when several audio callbacks arrive between display frames. A background bypasses activity persistence, so access trails do not carry into later intervals. At wider zoom levels, backgrounds show mean byte values or the fraction set at each bit position within the address bucket. Use **1:1** for individual bytes or bits. The representation and background toggle are included in saved and exported settings.
+
+Choose **DSP voice** under **Color activity by** to color actual BRR reads by hardware voice. The eight colors match the Voices tab. White indicates multiple voices in the same pixel or bucket, teal indicates shared echo, and gray marks other access. Click a voice to isolate it and click it again to show all voices. Inspection shows the captured voices and the ending SRCN register values, which can change as a voice switches samples. Voice colors are captured while this view is active.
 
 In **Settings**, enable **Byte refresh diagnostic** to show a collapsible measurement panel in **ARAM**. It compares received and presented snapshots, counts changed RAM and echo states, and reports snapshot spacing and audio-time advancement. A changed state means at least one byte changed; these counters do not measure physical screen refreshes. Use **Save measurements** to download up to 120 recent measurement windows as JSON. Diagnostic processing runs only while the toggle is on, and the toggle is included in saved and exported settings.
 

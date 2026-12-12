@@ -7,12 +7,13 @@ import { defaultSettings, parseSettingsFile, serializeSettingsFile } from '../sr
 import { makeSnapshot } from './helpers/snapshots';
 
 test('Data combines byte/bit rendering and XOR independently of the selected measurement', () => {
-  expect(ARAM_MEASUREMENTS).toEqual(['activity', 'data', 'entropy']);
+  expect(ARAM_MEASUREMENTS).toEqual(['activity', 'data', 'density']);
   expect(renderingMode({ mode: 'data', dataUnit: 'byte', dataXor: false, entropyUnit: 'byte' })).toBe('bytes');
   expect(renderingMode({ mode: 'data', dataUnit: 'bit', dataXor: false, entropyUnit: 'byte' })).toBe('bits');
   expect(renderingMode({ mode: 'data', dataUnit: 'byte', dataXor: true, entropyUnit: 'byte' })).toBe('xor');
   expect(renderingMode({ mode: 'data', dataUnit: 'bit', dataXor: true, entropyUnit: 'byte' })).toBe('xor-bits');
-  expect(renderingMode({ mode: 'entropy', dataUnit: 'byte', dataXor: true, entropyUnit: 'bit' })).toBe('entropy-bits');
+  expect(renderingMode({ mode: 'density', dataUnit: 'byte', dataXor: true, entropyUnit: 'bit' })).toBe('density');
+  expect(renderingMode({ mode: 'activity', activityUnit: 'bit', dataUnit: 'byte', dataXor: false, activityColor: 'voice' })).toBe('voice-activity-bits');
 });
 
 test('new portable settings preserve Data and Entropy controls and migrate legacy modes', () => {

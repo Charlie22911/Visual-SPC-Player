@@ -129,9 +129,8 @@ while (xorChecks < 12 && Date.now() < xorDeadline) {
 }
 assert.equal(xorChecks, 12, 'XOR checks require continuous retained intervals');
 assert(sawChange, 'XOR pixels must match real retained byte changes');
-await selectMemoryView(page, 'entropy');
-assert.deepEqual(await canvas.evaluate(readMemoryCanvas, { x: 0, y: 0x80 }), [255, 255, 255, 255]);
-assert.deepEqual(await canvas.evaluate(readMemoryCanvas, { x: 0, y: 0x90 }), [0, 0, 0, 255]);
+await selectMemoryView(page, 'density');
+assert.deepEqual(await canvas.evaluate(readMemoryCanvas, { x: 0, y: 0x80 }), [0, 0, 0, 255]);
 await selectMemoryView(page, 'bits');
 await page.getByRole('button', { name: '1:1', exact: true }).click();
 const mapViewport = await canvas.evaluate(c => ({ scale: c.dataset.viewScale, x: c.dataset.offsetX, y: c.dataset.offsetY }));
@@ -146,7 +145,7 @@ assert.deepEqual(await canvas.evaluate(c => ({ scale: c.dataset.viewScale, x: c.
 await page.getByRole('button', { name: 'Waterfall', exact: true }).click();
 assert.equal(await waterfall.getAttribute('data-span'), waterfallSpan);
 await page.getByRole('button', { name: 'Fit', exact: true }).click();
-for (const mode of ['activity', 'activity-bits', 'bytes', 'bits', 'xor', 'xor-bits', 'entropy', 'entropy-bits']) { await selectMemoryView(page, mode); await page.waitForTimeout(150); }
+for (const mode of ['activity', 'activity-bits', 'bytes', 'bits', 'xor', 'xor-bits', 'density']) { await selectMemoryView(page, mode); await page.waitForTimeout(150); }
 const plotBounds = await page.getByLabel('Zoomable ARAM waterfall').boundingBox();
 await page.mouse.move(plotBounds.x + plotBounds.width / 2, plotBounds.y + plotBounds.height / 2);
 assert.match(await page.locator('.waterfall-inspector').textContent(), /\$/);

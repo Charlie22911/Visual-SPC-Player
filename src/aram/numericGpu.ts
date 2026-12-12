@@ -1,5 +1,5 @@
-import { activityPalette, bitPalette, bytePalette, metricPalette, type PalettePreset } from './palettes';
-import { isActivityMode, isBitMode, isEntropyMode, isXorMode, type AramMode, type MemorySampling } from './types';
+import { activityPalette, bitPalette, bytePalette, metricPalette, voiceActivityPalette, type PalettePreset } from './palettes';
+import { isActivityMode, isBitMode, isEntropyMode, isVoiceMode, isXorMode, type AramMode, type MemorySampling } from './types';
 import type { ReducedRow } from './metrics';
 import type { Viewport } from './viewport';
 
@@ -10,10 +10,11 @@ precision highp float;
 precision highp int;
 precision highp usampler2D;
 precision highp sampler2D;
-uniform usampler2D ramTex, accessTex, heldTex, flagsTex;
+uniform usampler2D ramTex, accessTex, heldTex, flagsTex, voiceTex;
 uniform sampler2D entropyTex, rowsTex, paletteTex, continuityTex;
 uniform ivec2 sourceSize, outputSize;
 uniform int waterfall, newestSlot, measurement, bits, changes, previousValid, persistence, underlay, sampling, temporalRadius;
+uniform int voiceMode, voiceFilter;
 uniform vec2 origin;
 uniform float cellSize;
 out vec4 outputColor;
@@ -37,7 +38,8 @@ Cell loadCell(ivec2 p) {
   for(int k=0;k<3;k++) kind|=int((texelFetch(accessTex,ivec2(word%256,word/256+k*32),0).r>>uint(shift))&1u)<<k;
   float v=bits!=0?float((value>>(7-lane))&1):float(value);
   if(measurement==2) v=texelFetch(entropyTex,ivec2(a/256,lane),0).r;
-  return Cell(v,v,kind,held,v!=0.?1:0,1);
+  if(voiceMode!=0) kind|=int(texelFetch(voiceTex,address,0).r)<<3;
+  return Cell(v,v,kind,held,v!=0.?1:0,measurement==3?previousValid:1);
 }
 Cell filteredCell(ivec2 p) {
   Cell cell=loadCell(p);
@@ -59,10 +61,19 @@ vec3 palette(int table,float index) { return texelFetch(paletteTex,ivec2(int(flo
 vec3 colorCell(Cell cell) {
   if(measurement==0) {
     int kind=persistence!=0&&underlay==0&&waterfall==0?cell.held:cell.kind;
-    vec3 fg=palette(3,float(kind)); if(underlay==0) return fg;
+    vec3 fg=palette(3,float(kind&7));
+    if(voiceMode!=0) {
+      int voiceMask=(kind>>3)&255;
+      if(voiceFilter!=0) kind=(voiceMask&voiceFilter)!=0?voiceFilter:0;
+      if(voiceFilter!=0) fg=palette(4,float(kind));
+      else if(voiceMask!=0) fg=palette(4,float(voiceMask));
+      else fg=palette(5,(kind&2048)!=0?2.:kind!=0?1.:0.);
+    }
+    if(underlay==0) return fg;
     vec3 bg=palette(bits!=0?1:0,cell.background*(bits!=0?255.:1.));
     return floor((bg*.35*(kind!=0?.08:1.)+(kind!=0?fg*.92:vec3(0)))*255.+.5)/255.;
   }
+  if(measurement==3) return palette(2,cell.value*255.);
   if(measurement==2) return palette(2,cell.value/(bits!=0?1.:8.)*255.);
   if(changes!=0&&previousValid==0&&waterfall==0) return palette(2,(int(gl_FragCoord.x)&8)!=0?20.:35.);
   float index=cell.value*(bits!=0?255.:1.);
@@ -99,7 +110,7 @@ void main() {
   outputColor=vec4(mix(missing,colorCell(sum),clamp(valid/total,0.,1.)),1);
 }`;
 
-export type NumericGpuConfig = { mode: AramMode; palette: PalettePreset; activityByteBackground?: boolean; sampling?: MemorySampling; temporal?: boolean; temporalMs?: number; framesPerBand?: number };
+export type NumericGpuConfig = { mode: AramMode; palette: PalettePreset; activityByteBackground?: boolean; sampling?: MemorySampling; temporal?: boolean; temporalMs?: number; framesPerBand?: number; voiceFilter?: number };
 // Numeric textures are sampled explicitly. Hardware linear RGB filtering and
 // mipmaps would average palette colors rather than memory measurements.
 export class NumericGpu {
@@ -125,14 +136,15 @@ export class NumericGpu {
     this.program=gl.createProgram()!; gl.attachShader(this.program,vs); gl.attachShader(this.program,fs); gl.linkProgram(this.program); gl.deleteShader(vs); gl.deleteShader(fs);
     if(!gl.getProgramParameter(this.program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(this.program) ?? 'Memory shader linking failed');
     gl.useProgram(this.program); gl.bindVertexArray(gl.createVertexArray()); gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-    ['ramTex','accessTex','heldTex','entropyTex','rowsTex','flagsTex','paletteTex','continuityTex'].forEach((name,unit)=> {
+    ['ramTex','accessTex','heldTex','entropyTex','rowsTex','flagsTex','paletteTex','continuityTex','voiceTex'].forEach((name,unit)=> {
       this.textures.push(gl.createTexture()!); this.bind(unit); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE); gl.uniform1i(this.location(name),unit);
       // Every active sampler must be complete, including the other geometry.
-      const integer=[0,1,2,5].includes(unit); gl.texImage2D(gl.TEXTURE_2D,0,integer?gl.R8UI:gl.R32F,1,1,0,integer?gl.RED_INTEGER:gl.RED,integer?gl.UNSIGNED_BYTE:gl.FLOAT,null);
+      const integer=[0,1,2,5,8].includes(unit); gl.texImage2D(gl.TEXTURE_2D,0,integer?gl.R8UI:gl.R32F,1,1,0,integer?gl.RED_INTEGER:gl.RED,integer?gl.UNSIGNED_BYTE:gl.FLOAT,null);
     });
     if(!waterfall) {
       for(const [unit,w,h] of [[0,256,256],[1,256,96],[2,256,256]]) { this.bind(unit); gl.texImage2D(gl.TEXTURE_2D,0,gl.R8UI,w,h,0,gl.RED_INTEGER,gl.UNSIGNED_BYTE,null); }
+      this.bind(8); gl.texImage2D(gl.TEXTURE_2D,0,gl.R16UI,256,256,0,gl.RED_INTEGER,gl.UNSIGNED_SHORT,null);
       this.bind(3); gl.texImage2D(gl.TEXTURE_2D,0,gl.R32F,256,8,0,gl.RED,gl.FLOAT,null);
     }
   }
@@ -164,9 +176,10 @@ export class NumericGpu {
     this.bind(4); gl.texSubImage2D(gl.TEXTURE_2D,0,0,slot,this.width,1,gl.RG,gl.FLOAT,this.row);
     this.bind(5); gl.texSubImage2D(gl.TEXTURE_2D,0,0,slot,this.width,1,gl.RED_INTEGER,gl.UNSIGNED_BYTE,this.flags);
   }
-  uploadMap(ram: Uint8Array,access: Uint8Array,held: Uint8Array,entropy: Float32Array) {
+  uploadMap(ram: Uint8Array,access: Uint8Array,held: Uint8Array,entropy: Float32Array, voices?: Uint16Array) {
     const gl=this.gl;
     for(const [unit,data,w,h] of [[0,ram,256,256],[1,access,256,96],[2,held,256,256]] as const) { this.bind(unit); gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,w,h,gl.RED_INTEGER,gl.UNSIGNED_BYTE,data); }
+    if(voices) { this.bind(8); gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,256,256,gl.RED_INTEGER,gl.UNSIGNED_SHORT,voices); }
     this.bind(3); gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,256,8,gl.RED,gl.FLOAT,entropy);
   }
   draw(config: NumericGpuConfig,outputWidth: number,outputHeight: number,newestBand = 0,viewport?: Viewport,previousValid = true,persistence = false) {
@@ -180,11 +193,13 @@ export class NumericGpu {
       this.continuityDirty=false; this.continuityBand=newestBand;
     }
     if(this.palette!==config.palette) {
-      const data=new Uint8Array(256*4*4),off=bitPalette(false,config.palette),on=bitPalette(true,config.palette);
-      for(let i=0;i<256;i++) { data.set(bytePalette(i,config.palette),i*4); data.set([0,1,2].map(c=>Math.round(off[c]+(on[c]-off[c])*i/255)).concat(255),(256+i)*4); data.set(metricPalette(i/255,config.palette),(512+i)*4); data.set(activityPalette(i&7,config.palette),(768+i)*4); }
-      this.bind(6); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,256,4,0,gl.RGBA,gl.UNSIGNED_BYTE,data); this.palette=config.palette;
+      const data=new Uint8Array(256*6*4),off=bitPalette(false,config.palette),on=bitPalette(true,config.palette);
+      for(let i=0;i<256;i++) { data.set(bytePalette(i,config.palette),i*4); data.set([0,1,2].map(c=>Math.round(off[c]+(on[c]-off[c])*i/255)).concat(255),(256+i)*4); data.set(metricPalette(i/255,config.palette),(512+i)*4); data.set(activityPalette(i&7,config.palette),(768+i)*4); data.set(voiceActivityPalette(i<<3),(1024+i)*4); }
+      for(const [index,kind] of [[0,0],[1,1],[2,2048]]) data.set(voiceActivityPalette(kind),(1280+index)*4);
+      this.bind(6); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,256,6,0,gl.RGBA,gl.UNSIGNED_BYTE,data); this.palette=config.palette;
     }
-    const bits=isBitMode(config.mode); this.integer('waterfall',this.waterfall?1:0); this.integer('measurement',isActivityMode(config.mode)?0:isEntropyMode(config.mode)?2:1); this.integer('bits',bits?1:0);
+    const bits=isBitMode(config.mode); this.integer('waterfall',this.waterfall?1:0); this.integer('measurement',isActivityMode(config.mode)?0:isEntropyMode(config.mode)?2:config.mode==='density'?3:1); this.integer('bits',bits?1:0);
+    this.integer('voiceMode',isVoiceMode(config.mode)?1:0); this.integer('voiceFilter',config.voiceFilter??0);
     this.integer('changes',isXorMode(config.mode)?1:0); this.integer('previousValid',previousValid?1:0); this.integer('persistence',persistence?1:0); this.integer('underlay',config.activityByteBackground?1:0);
     this.integer('sampling',config.sampling==='smooth'?1:config.sampling==='area'?2:0);
     const radius=config.temporal?Math.max(1,Math.round(Math.max(10,Math.min(200,config.temporalMs??50))*32/(config.framesPerBand??1))):0; this.integer('temporalRadius',radius);

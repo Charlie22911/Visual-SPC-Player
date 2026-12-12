@@ -1,12 +1,14 @@
 #pragma once
 #include "D3DDevice.h"
 #include "audio/SpectrumWorker.h"
+#include "model/SpectrumFrequency.h"
 #include <deque>
 #include <vector>
 namespace visual_spc {
 struct SpectrumView {
     unsigned width=1024,height=512,fftSize=2048,hopSize=256,sampling=1,seconds=5,temporalMs=25,palette=0;
-    bool logarithmic=true,temporal=true,difference=false;
+    SpectrumFrequencyScale frequencyScale=SpectrumFrequencyScale::Log;
+    bool temporal=true,difference=false;
     float floorDb=-90,ceilingDb=0;
     bool operator==(const SpectrumView&) const = default;
 };

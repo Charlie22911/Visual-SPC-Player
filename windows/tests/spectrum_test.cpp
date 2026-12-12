@@ -32,9 +32,13 @@ bool feed(Spectrogram& model, uint64_t begin, uint64_t end, bool antiphase = fal
 }
 int main() {
     // Each FFT/hop preset has calibrated bins and native-frame row cadence.
-    for (const unsigned fftSize : {1024u, 2048u, 4096u}) {
-        for (const unsigned hopSize : {64u, 128u, 256u, 512u}) {
+    for (const unsigned fftSize : {1024u, 2048u, 4096u, 8192u, 16384u}) {
+        for (const unsigned hopSize : {64u, 128u, 256u, 512u, 1024u, 2048u}) {
             Spectrogram preset;
+            if ((fftSize == 16384 && hopSize == 64) || hopSize > fftSize) {
+                CHECK(!preset.configure(fftSize, hopSize));
+                continue;
+            }
             CHECK(preset.configure(fftSize, hopSize));
             CHECK(preset.fftSize() == fftSize && preset.hopSize() == hopSize);
             CHECK(preset.binCount() == fftSize / 2 + 1);

@@ -2,7 +2,7 @@ import { useEffect,useRef,useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { SpcAudioEngine } from '../audio/engine';
 import type { VisualizerRate } from '../settings';
-import type { SpectrumFrame,SpectrumSettings } from './types';
+import { availableSpectrumHops, spectrumFftSizes, type SpectrumFrame, type SpectrumSettings } from './types';
 import { applySpectrumPreset } from './settings';
 import { spectrumColor,spectrumFrequency } from './displayMath';
 import { SpectrumRenderer,type SpectrumRenderStats } from './SpectrumRenderer';
@@ -82,6 +82,11 @@ export function SpectrogramPanel({engine,settings,onSettingsChange,refreshRate,d
   target?.addEventListener('webglcontextlost',lost);document.addEventListener('visibilitychange',visibility);
   return()=>{disposed=true;unsubscribe();cancelAnimationFrame(raf);resize.disconnect();document.removeEventListener('visibilitychange',visibility);target?.removeEventListener('webglcontextlost',lost);engine.setSpectrumOptions(null);renderer.current?.dispose();renderer.current=null;future.current=[];};
  },[engine,backend]);
+ const selectFft=(fftSize:SpectrumSettings['fftSize'])=>{
+  const hops=availableSpectrumHops(fftSize);
+  const hopSize=hops.find(hop=>hop>=settings.hopSize)??hops[hops.length-1];
+  update({fftSize,hopSize},true);
+ };
  const palette=settings.difference?'grayscale':settings.palette;
  const gradient=`linear-gradient(90deg,${Array.from({length:16},(_,i)=>{const c=spectrumColor(i*17,palette);return `rgb(${c[0]} ${c[1]} ${c[2]}) ${i/15*100}%`;}).join(',')})`;
  const footer=<div className="spectrum-footer"><div className="visual-status"><span className="live-status">{stats.rate} draws/s</span><span>Target · {refreshRate==='display'?`${displayHz??'…'} Hz display`:`${refreshRate} Hz`}</span><span data-adapter={stats.adapter||undefined}>{stats.backend} · {stats.averageMs.toFixed(2)} ms {stats.backend==='Canvas'?'draw work':'submission'} · {stats.pending} pending rows · {(stats.bytes/1048576).toFixed(1)} MiB</span></div><div className="legend">{settings.difference?'Brightness: (Left − Right) / 2 power; identical channels black; includes phase differences':'Stereo power before playback volume · 0 dBFS = full-scale sine'} · Hann {settings.fftSize}, hop {settings.hopSize} · 32 kHz</div></div>;
@@ -92,9 +97,13 @@ export function SpectrogramPanel({engine,settings,onSettingsChange,refreshRate,d
    <select aria-label="Spectrogram palette" value={settings.palette} disabled={settings.difference} onChange={e=>update({palette:e.target.value as SpectrumSettings['palette']})}>{['green','heat','grayscale'].map(v=><option key={v}>{v}</option>)}</select>
    <span className="value-gradient" style={{background:gradient}} title={`${settings.floorDb} to ${settings.ceilingDb} dBFS`}/>
    <select aria-label="Spectrogram sampling" value={settings.sampling} onChange={e=>update({sampling:e.target.value as SpectrumSettings['sampling']},true)}>{['nearest','smooth','area'].map(v=><option key={v}>{v}</option>)}</select>
-   <label><input type="checkbox" checked={settings.logarithmic} onChange={e=>update({logarithmic:e.target.checked})}/>Log frequency</label>
-   <select aria-label="FFT size" value={settings.fftSize} onChange={e=>update({fftSize:Number(e.target.value) as SpectrumSettings['fftSize']},true)}>{[1024,2048,4096].map(v=><option key={v} value={v}>FFT {v}</option>)}</select>
-   <select aria-label="Analysis hop" value={settings.hopSize} onChange={e=>update({hopSize:Number(e.target.value) as SpectrumSettings['hopSize']},true)}>{[64,128,256,512].map(v=><option key={v} value={v}>Hop {v}</option>)}</select>
+   <select aria-label="Spectrogram frequency scale" value={settings.frequencyScale} onChange={e=>update({frequencyScale:e.target.value as SpectrumSettings['frequencyScale']})}>
+    <option value="linear">Linear frequency</option>
+    <option value="mel">Mel frequency</option>
+    <option value="log">Log frequency</option>
+   </select>
+   <select aria-label="FFT size" value={settings.fftSize} onChange={e=>selectFft(Number(e.target.value) as SpectrumSettings['fftSize'])}>{spectrumFftSizes.map(v=><option key={v} value={v}>FFT {v}</option>)}</select>
+   <select aria-label="Analysis hop" value={settings.hopSize} onChange={e=>update({hopSize:Number(e.target.value) as SpectrumSettings['hopSize']},true)}>{availableSpectrumHops(settings.fftSize).map(v=><option key={v} value={v}>Hop {v}</option>)}</select>
    <label><input type="checkbox" checked={settings.temporal} onChange={e=>update({temporal:e.target.checked,...(e.target.checked&&settings.temporalMs===0?{temporalMs:25}:{})},true)}/>Temporal smoothing</label>
    {settings.temporal&&<label>{settings.temporalMs} ms<input aria-label="Spectrogram smoothing duration" type="range" min="1" max="200" value={settings.temporalMs} onChange={e=>update({temporalMs:Number(e.target.value)},true)}/></label>}
    <select aria-label="Spectrogram time span" value={settings.seconds} onChange={e=>update({seconds:Number(e.target.value) as SpectrumSettings['seconds']})}>{[2,5,10].map(v=><option key={v} value={v}>{v} s</option>)}</select>
@@ -102,7 +111,7 @@ export function SpectrogramPanel({engine,settings,onSettingsChange,refreshRate,d
    <label>Top {settings.ceilingDb} dBFS<input aria-label="Spectrogram top" type="range" min="-30" max="0" value={settings.ceilingDb} onChange={e=>update({ceilingDb:Number(e.target.value)})}/></label>
   </div>
   <div className="spectrum-stage">
-   <div className="spectrum-frequency-axis">{[0,.25,.5,.75,1].map(v=><span key={v}>{Math.round(spectrumFrequency(v,settings.logarithmic)).toLocaleString()} Hz</span>)}</div>
+   <div className="spectrum-frequency-axis">{[0,.25,.5,.75,1].map(v=><span key={v}>{Math.round(spectrumFrequency(v,settings.frequencyScale)).toLocaleString()} Hz</span>)}</div>
    <div className="spectrum-time-axis">{[0,.25,.5,.75,1].map(v=><span key={v}>−{(settings.seconds*v).toFixed(1)}s</span>)}</div>
    <div className="spectrum-plot" ref={plot}><canvas key={backend} ref={canvas} aria-label="Audio power spectrogram" style={{width:'100%',height:'100%',display:'block'}}/></div>
    {error&&<p className="spectrum-error" role="alert">{error}</p>}

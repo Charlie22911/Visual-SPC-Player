@@ -34,7 +34,7 @@ test('byte diagnostic is opt-in, saved, exported, and defaults off in older sett
   expect(parseSettingsFile(JSON.stringify({ format: 'visual-spc-player-settings', version: 2, settings: older })).byteRefreshDiagnostic).toBe(false);
   expect(() => parseSettingsFile(JSON.stringify({ format: 'visual-spc-player-settings', version: 2, settings: { ...settings, byteRefreshDiagnostic: 'on' } }))).toThrow();
 });
-test.each(['activity', 'data', 'entropy'])('version 3 round trips %s', (mode) => {
+test.each(['activity', 'data', 'density'])('version 3 round trips %s', (mode) => {
   const settings = { ...defaultSettings, mode, geometry: 'waterfall', waterfallSeconds: 10 } as typeof defaultSettings;
   expect(JSON.parse(serializeSettingsFile(settings)).version).toBe(3);
   expect(parseSettingsFile(serializeSettingsFile(settings))).toEqual(settings);
@@ -91,12 +91,12 @@ test.each([{ mapSampling: 'cubic' }, { waterfallSampling: false }, { waterfallTe
 });
 
 test('native spectrum choices import and export without losing independent display controls', () => {
-  const native = { spectrumPalette: 1, spectrumPreset: 2, spectrumFft: 4096, spectrumHop: 128, spectrumSampling: 2,
-    spectrumSeconds: 10, spectrumTemporalMs: 75, spectrumDifference: true, spectrumLog: false,
+  const native = { spectrumPalette: 1, spectrumPreset: 2, spectrumFft: 16384, spectrumHop: 2048, spectrumSampling: 2,
+    spectrumSeconds: 10, spectrumTemporalMs: 75, spectrumDifference: true, spectrumLog: false, spectrumFrequencyScale: 'mel',
     spectrumTemporal: true, spectrumFloor: -105, spectrumCeiling: -10 };
   const settings = parseSettingsFile(JSON.stringify({ format: 'visual-spc-player-settings', version: 3, settings: defaultSettings, native }));
-  expect(settings.spectrum).toEqual({ renderer: 'auto', reuseRows: true, preset: 'frequency', palette: 'heat', fftSize: 4096, hopSize: 128, sampling: 'area',
-    seconds: 10, temporalMs: 75, difference: true, logarithmic: false, temporal: true, floorDb: -105, ceilingDb: -10 });
+  expect(settings.spectrum).toEqual({ renderer: 'auto', reuseRows: true, preset: 'frequency', palette: 'heat', fftSize: 16384, hopSize: 2048, sampling: 'area',
+    seconds: 10, temporalMs: 75, difference: true, frequencyScale: 'mel', temporal: true, floorDb: -105, ceilingDb: -10 });
   expect(JSON.parse(serializeSettingsFile(settings)).native).toMatchObject(native);
   saveStoredSettings(settings);
   expect(loadStoredSettings().settings).toEqual(settings);

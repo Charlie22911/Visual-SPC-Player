@@ -13,7 +13,7 @@ struct MapSummary {
 // Coordinates are source-cell edges. Fractional edge weights are exact.
 inline MapSummary summarizeMap(const HistoryRecord& current, const HistoryRecord* previous,
     const std::array<uint8_t,24576>& access, const std::vector<float>& entropy,
-    bool bits, bool changes, bool entropyMode, double lx, double ly, double hx, double hy, const std::array<uint8_t,65536>* persistence = nullptr) {
+    bool bits, bool changes, bool entropyMode, double lx, double ly, double hx, double hy, const std::array<uint8_t,65536>* persistence = nullptr, bool density = false) {
     MapSummary result;
     lx=std::max(0.0,lx); ly=std::max(0.0,ly);
     hx=std::min(bits ? 1024.0 : 256.0,hx); hy=std::min(bits ? 512.0 : 256.0,hy);
@@ -27,7 +27,8 @@ inline MapSummary summarizeMap(const HistoryRecord& current, const HistoryRecord
         const unsigned a=bits ? (y/2)*256+x/4 : y*256+x;
         const unsigned lane=bits ? (y%2)*4+x%4 : 0;
         unsigned v=current.ram[a];
-        if(changes && previous) v ^= previous->ram[a];
+        if(density) v=previous && v!=previous->ram[a];
+        else if(changes && previous) v ^= previous->ram[a];
         if(bits) v=(v>>(7-lane))&1;
         result.mean += w*(entropyMode ? entropy[lane*256+(a>>8)] : double(v));
         weights+=w; ++result.cells; addresses.set(a);

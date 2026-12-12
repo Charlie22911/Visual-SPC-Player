@@ -71,7 +71,7 @@ if(EMSCRIPTEN)
         -sSTANDALONE_WASM=1
         -sALLOW_MEMORY_GROWTH=0
         -sINITIAL_MEMORY=67108864
-        -sEXPORTED_FUNCTIONS=_web_spc_abi_version,_web_spc_init,_web_spc_prepare,_web_spc_commit_prepared,_web_spc_render,_web_spc_copy_aram,_web_spc_take_activity,_web_spc_copy_state,_web_spc_generated_frames,_web_spc_generation,_web_spc_dispose,_malloc,_free)
+        -sEXPORTED_FUNCTIONS=_web_spc_abi_version,_web_spc_init,_web_spc_prepare,_web_spc_commit_prepared,_web_spc_render,_web_spc_copy_aram,_web_spc_take_activity,_web_spc_enable_voice_trace,_web_spc_take_voice_trace,_web_spc_copy_state,_web_spc_generated_frames,_web_spc_generation,_web_spc_dispose,_malloc,_free)
 else()
     enable_testing()
     add_executable(spc_spectrum_api_test tests/spectrum_api_test.c)

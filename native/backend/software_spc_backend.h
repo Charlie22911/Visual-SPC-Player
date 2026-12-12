@@ -35,6 +35,13 @@ const char *software_spc_render(software_spc_backend_t *backend, int16_t *sample
 uint64_t software_spc_generated_frames(const software_spc_backend_t *backend);
 void software_spc_set_aram_visualizer(software_spc_backend_t *backend, uint8_t *read_bitmap,
                                       uint8_t *write_bitmap, uint8_t *execute_bitmap);
+enum { SPC_VOICE_TRACE_PAGE_SIZE = 64, SPC_VOICE_TRACE_PAGES = 1024,
+       SPC_VOICE_TRACE_WORDS = SPC_VOICE_TRACE_PAGES * (1 + SPC_VOICE_TRACE_PAGE_SIZE) };
+/* Sparse sorted pages: each page index is followed by 64 address masks.
+ * Bits 0–7 identify BRR readers and bit 8 identifies shared echo access.
+ * Returns the number of uint16_t words drained, or zero on insufficient space. */
+void software_spc_enable_voice_trace(software_spc_backend_t *backend, bool enabled);
+size_t software_spc_take_voice_trace(software_spc_backend_t *backend, uint16_t *destination, size_t capacity);
 bool software_spc_capture_snapshot(const software_spc_backend_t *backend, uint32_t generation,
                                    uint32_t sequence, uint32_t dropped_publications,
                                    spc_snapshot_t *snapshot);

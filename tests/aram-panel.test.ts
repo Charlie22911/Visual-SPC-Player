@@ -74,7 +74,7 @@ test('Waterfall inspector and paused recoloring preserve the entire displayed ac
 test('shared toolbar offers two geometries and three measurements', () => {
   const props = setup(); act(() => root.render(createElement(AramPanel, props)));
   expect(container.querySelectorAll('[aria-label="Memory geometry"] button')).toHaveLength(2);
-  expect([...container.querySelectorAll('[aria-label="Memory measurement"] option')].map(o => o.textContent)).toEqual(['Activity', 'Data', 'Entropy']);
+  expect([...container.querySelectorAll('[aria-label="Memory measurement"] option')].map(o => o.textContent)).toEqual(['Activity', 'Data', 'Change density']);
 });
 
 test('Activity exposes a Bit representation with the matching background toggle and immediate paused tiles', () => {
@@ -90,16 +90,17 @@ test('Activity exposes a Bit representation with the matching background toggle 
   expect(props.onActivityUnitChange).toHaveBeenCalledWith('byte');
 });
 
-test('Map entropy clears the previous generation while waiting for a new sample', () => {
-  const props = { ...setup(), mode: 'entropy' as const };
-  const next = makeSnapshot(1, { ram: r => { for (let a = 0; a < 65536; a++) r[a] = a & 255; } });
+test('Map density clears the previous generation while waiting for a new sample', () => {
+  const props = { ...setup(), mode: 'density' as const };
+  props.history.accept(makeSnapshot(1, { frame: 10 }), 0);
+  const next = makeSnapshot(2, { frame: 20, ram: r => r.fill(255) });
   props.history.accept(next, 0); props.stream.publish(next);
   act(() => root.render(createElement(AramPanel, props)));
-  const lastMapImage = () => paints.mock.calls.filter(call => call[0]?.data?.length === 256 * 256 * 4).at(-1)![0];
-  expect(lastMapImage().data[0]).toBe(255);
+  const lastMapImage = () => paints.mock.calls.at(-1)![0];
+  expect(lastMapImage().data[(lastMapImage().width >>> 1) * 4]).toBe(255);
   props.history.reset(2); props.stream.latest = null;
   act(() => root.render(createElement(AramPanel, { ...props, generation: 2 })));
-  expect(lastMapImage().data[0]).toBe(0);
+  expect(lastMapImage().data[(lastMapImage().width >>> 1) * 4]).toBe(2);
 });
 test.each(['map', 'waterfall'] as const)('%s paints every publication before a React commit', geometry => {
   const props = { ...setup(), geometry }; act(() => root.render(createElement(AramPanel, props)));
@@ -170,10 +171,10 @@ test.each([1, 2])('waterfall 1:1 uses physical columns at DPR %i and restores bo
   expect(c.dataset.span).toBe(String(512 * dpr)); expect(c.width).toBe(512 * dpr);
   act(() => root.render(createElement(AramPanel, props)));
   expect(container.querySelector('.map-stage canvas')!.getAttribute('style')).toBe(mapTransform);
-  act(() => root.render(createElement(AramPanel, { ...props, geometry: 'waterfall', mode: 'entropy', playing: false })));
+  act(() => root.render(createElement(AramPanel, { ...props, geometry: 'waterfall', mode: 'density', playing: false })));
   expect(c.dataset.span).toBe(String(512 * dpr));
   const before = paints.mock.calls.length;
-  act(() => root.render(createElement(AramPanel, { ...props, geometry: 'waterfall', mode: 'entropy', playing: false, palette: 'original' })));
+  act(() => root.render(createElement(AramPanel, { ...props, geometry: 'waterfall', mode: 'density', playing: false, palette: 'original' })));
   expect(paints.mock.calls.length).toBeGreaterThan(before);
 });
 
@@ -219,19 +220,16 @@ test('Data controls show actual XOR bits while leaving representation and frame 
   expect(props.onDataUnitChange).toHaveBeenCalledWith('byte');
 });
 
-test('Map entropy bit lanes and numeric readings distinguish fixed and varying bit positions', () => {
-  const props = { ...setup(), mode: 'entropy' as const, entropyUnit: 'bit' as const };
-  const next = makeSnapshot(1, { ram: r => { for (let a = 0; a < 65536; a++) r[a] = a & 1; } });
+test('Map DSP voice inspector preserves shared sample attribution', () => {
+  const props = { ...setup(), activityColor: 'voice' as const };
+  const trace = new Uint16Array(65);
+  trace[2] = 0x105;
+  const next = { ...makeSnapshot(1), voiceTrace: trace };
   props.history.accept(next, 0); props.stream.publish(next);
   act(() => root.render(createElement(AramPanel, props)));
-  const image = paints.mock.calls.filter(call => call[0]?.width === 1024 && call[0]?.height === 512).at(-1)![0];
-  expect(image.data[0]).toBe(0); expect(image.data[(1024 + 3) * 4]).toBe(255);
   const plot = container.querySelector('.map-stage')!;
-  act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 1.8, clientY: .8 })));
-  expect(container.querySelector('.map-metric-inspector')!.textContent).toContain('$0000 · Bit 0 · 1.000 bits · $0000–$00FF');
-  act(() => root.render(createElement(AramPanel, { ...props, entropyUnit: 'byte' })));
-  act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 128, clientY: 0 })));
-  expect(container.querySelector('.map-metric-inspector')!.textContent).toContain('1.000 bits/byte');
+  act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 129, clientY: 0 })));
+  expect(container.querySelector('.map-metric-inspector')!.textContent).toContain('DSP voices 1, 3 · Shared echo');
 });
 
 test('Map inspection reports exact bytes, interval accesses, and unavailable XOR baselines', () => {

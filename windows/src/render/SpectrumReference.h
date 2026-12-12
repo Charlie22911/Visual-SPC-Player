@@ -1,5 +1,6 @@
 #pragma once
 #include "model/Spectrogram.h"
+#include "model/SpectrumFrequency.h"
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -16,7 +17,8 @@ struct SpectrumReferenceConfig {
     bool temporal = false;
     unsigned temporalMs = 25;
     double seconds = 5;
-    bool logarithmic = false, difference = false;
+    SpectrumFrequencyScale frequencyScale = SpectrumFrequencyScale::Linear;
+    bool difference = false;
     float floorDb = -90, ceilingDb = 0;
     unsigned palette = 0;
     double mediaFrame = 0;

@@ -25,6 +25,8 @@ spc_native_instance* AudioSource::replace(spc_native_instance* prepared, uint32_
     spectrumDiscontinuity_ = 0;
     sourceBase_ = intervalBegin_ = spc_native_generated_frames(active_);
     resampler_.reset(); cadence_.reset(sourceBase_); gain_ = 0; ramp(playing_ ? volume_ : 0);
+    if (old) spc_native_enable_voice_trace(old, false);
+    spc_native_enable_voice_trace(active_, traceVoices_);
     if (active_) capture();
     return old;
 }
@@ -43,6 +45,10 @@ bool AudioSource::setCaptureRate(uint32_t numerator, uint32_t denominator) noexc
     cadence_.reset(spc_native_generated_frames(active_));
     return true;
 }
+void AudioSource::setVoiceTrace(bool enabled) noexcept {
+    traceVoices_ = enabled;
+    spc_native_enable_voice_trace(active_, enabled);
+}
 bool AudioSource::capture() noexcept {
     auto* slot = captures_.producer_slot();
     if (!slot) { ++drops_; ++discontinuity_; ++sequence_; return true; }
@@ -50,6 +56,8 @@ bool AudioSource::capture() noexcept {
     if (spc_native_capture(active_, slot->ram.data(), SPC_NATIVE_ARAM_BYTES,
         slot->access.data(), SPC_NATIVE_ACTIVITY_BYTES, slot->state.data(),
         SPC_NATIVE_STATE_BYTES, generation_, sequence_) != SPC_NATIVE_OK) return false;
+    slot->voiceTraceCaptured = traceVoices_;
+    slot->voiceWords = traceVoices_ ? spc_native_take_voice_trace(active_, slot->voiceTrace.data(), static_cast<uint32_t>(slot->voiceTrace.size())) : 0;
     slot->nativeFrame = frame; slot->intervalBegin = intervalBegin_;
     slot->generation = generation_; slot->sequence = sequence_++;
     slot->discontinuity = discontinuity_;

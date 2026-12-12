@@ -3,16 +3,17 @@
 #include <cmath>
 namespace visual_spc {
 void History::eraseFront(Records& records) {
+    voiceBytes_ -= records.front()->voiceTrace.size() * sizeof(uint16_t);
     ids_.erase(records.front()->id);
     records.pop_front();
     if (!records.empty()) { records.front()->continuous = false; records.front()->previousId = 0; }
 }
-bool History::accept(const Capture& capture) {
+bool History::accept(const Capture& capture, std::span<const uint16_t> voiceTrace, bool voiceTraceCaptured) {
     if (!generations_.contains(capture.generation) && generations_.size() >= 4) return false;
     auto& records = generations_[capture.generation];
     if (!records.empty() && (capture.sequence <= records.back()->sequence ||
         capture.nativeFrame <= records.back()->nativeFrame)) return false;
-    if (ids_.size() >= maxRecords_) {
+    while (ids_.size() >= maxRecords_ || payloadBytes() + sizeof(HistoryRecord) + voiceTrace.size_bytes() > budget_) {
         bool evicted = false;
         for (auto& [generation, entries] : generations_) {
             (void)generation;
@@ -21,12 +22,15 @@ bool History::accept(const Capture& capture) {
             }
         }
         if (!evicted && records.size() > 1 && records.back()->id != selectedId_) {
+            voiceBytes_ -= records.back()->voiceTrace.size() * sizeof(uint16_t);
             ids_.erase(records.back()->id); records.pop_back(); evicted = true;
         }
         if (!evicted) return false;
     }
     auto record = std::make_unique<HistoryRecord>();
     static_cast<Capture&>(*record) = capture;
+    record->voiceTrace.assign(voiceTrace.begin(), voiceTrace.end());
+    record->voiceTraceCaptured = voiceTraceCaptured || !voiceTrace.empty();
     record->id = nextId_++;
     if (!records.empty()) {
         const auto& last = *records.back();
@@ -40,6 +44,7 @@ bool History::accept(const Capture& capture) {
     records.push_back(std::move(record));
     try { ids_.emplace(id, pointer); }
     catch (...) { records.pop_back(); throw; }
+    voiceBytes_ += voiceTrace.size_bytes();
     return true;
 }
 bool History::present(uint32_t generation, double frame) {
@@ -58,7 +63,10 @@ bool History::present(uint32_t generation, double frame) {
     // a baseline with the current one.
     for (auto i = generations_.begin(); i != generations_.end();) {
         if (i->first < generation) {
-            for (const auto& record : i->second) ids_.erase(record->id);
+            for (const auto& record : i->second) {
+                voiceBytes_ -= record->voiceTrace.size() * sizeof(uint16_t);
+                ids_.erase(record->id);
+            }
             i = generations_.erase(i);
         } else ++i;
     }
