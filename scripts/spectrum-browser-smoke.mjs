@@ -11,8 +11,8 @@ try{
   const {SpectrumRenderer}=await import('/src/spectrum/SpectrumRenderer.ts');
   const {defaultSpectrumSettings}=await import('/src/spectrum/settings.ts');
   const gpuCanvas=document.createElement('canvas'),cpuCanvas=document.createElement('canvas');
-  const gpu=new SpectrumRenderer(gpuCanvas),cpu=new SpectrumRenderer(cpuCanvas,true);
-  if(gpu.stats().backend!=='WebGL 2')throw new Error('WebGL2 with floating-point buffers is required for this GPU check');
+  const gpu=new SpectrumRenderer(gpuCanvas,'webgl'),cpu=new SpectrumRenderer(cpuCanvas,'canvas');
+  if(!gpu.stats().backend.startsWith('WebGL 2'))throw new Error('WebGL2 with floating-point buffers is required for this GPU check');
   const gl=gpuCanvas.getContext('webgl2'),info=gl.getExtension('WEBGL_debug_renderer_info');
   const adapter=info?gl.getParameter(info.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
   const width=53,height=41,hop=256,frames=[];
@@ -23,7 +23,7 @@ try{
   const finish=async r=>{for(let i=0;i<1000&&r.stats().pending;++i){r.update(2);await new Promise(resolve=>requestAnimationFrame(resolve));}if(r.stats().pending)throw new Error('Projection backlog did not drain');};
   let cases=0;
   for(const sampling of ['nearest','smooth','area'])for(const logarithmic of [false,true])for(const temporal of [false,true])for(const difference of [false,true]){
-   const settings={...defaultSpectrumSettings,fftSize:1024,hopSize:hop,seconds:2,sampling,logarithmic,temporal,temporalMs:200,difference};
+   const settings={...defaultSpectrumSettings,reuseRows:false,fftSize:1024,hopSize:hop,seconds:2,sampling,logarithmic,temporal,temporalMs:200,difference};
    gpu.configure(settings,width,height);cpu.configure(settings,width,height);
    if(!cases)for(const f of frames){gpu.upload(f);cpu.upload(f);}
    await finish(gpu);await finish(cpu);

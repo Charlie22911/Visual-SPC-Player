@@ -2,6 +2,7 @@ import type { SpectrumSettings } from './types';
 export type { SpectrumSettings } from './types';
 
 export const defaultSpectrumSettings: SpectrumSettings = {
+  renderer: 'auto', reuseRows: true,
   preset: 'balanced', fftSize: 2048, hopSize: 256, sampling: 'smooth', seconds: 5,
   logarithmic: true, temporal: true, temporalMs: 25, difference: false,
   palette: 'green', floorDb: -90, ceilingDb: 0,
@@ -14,6 +15,8 @@ export function normalizeSpectrumSettings(value: unknown): SpectrumSettings {
   const d = defaultSpectrumSettings;
   const v = (value && typeof value === 'object' ? value : {}) as Partial<SpectrumSettings>;
   return {
+    renderer: member(v.renderer, ['auto', 'webgl', 'canvas'], d.renderer),
+    reuseRows: typeof v.reuseRows === 'boolean' ? v.reuseRows : d.reuseRows,
     preset: member(v.preset, ['balanced', 'transient', 'frequency', 'raw', 'custom'], d.preset),
     fftSize: member(v.fftSize, [1024, 2048, 4096], d.fftSize),
     hopSize: member(v.hopSize, [64, 128, 256, 512], d.hopSize),

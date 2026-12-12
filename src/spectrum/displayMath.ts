@@ -29,8 +29,10 @@ export function spectrumTaps(rows:readonly SpectrumMeta[],endpoint:number,s:Spec
  for(const t of taps)t.weight/=sum;return taps;
 }
 export type SpectrumTimePlan={slot:number;count:number;next:number;phase:number;lowWeight:number;first:number;last:number};
-export function spectrumTimeRow(rows:readonly SpectrumMeta[],audible:number,y:number,height:number,s:SpectrumSettings,output?:SpectrumTimePlan) {
- const end=audible-y*s.seconds*32000/height,begin=end-s.seconds*32000/height;
+export function spectrumTimeRow(rows:readonly SpectrumMeta[],audible:number,y:number,height:number,s:SpectrumSettings,output?:SpectrumTimePlan,pixelTick?:number) {
+ const step=s.seconds*32000/height;
+ const end=pixelTick===undefined?audible-y*s.seconds*32000/height:(pixelTick-y)*step;
+ const begin=end-step;
  let a=0,b=rows.length;while(a<b){const m=(a+b)>>>1;if(rows[m].nativeFrame<=end)a=m+1;else b=m;}
  const i=a-1;if(i<0||end-rows[i].nativeFrame>s.hopSize*2)return null;
  let first=i;

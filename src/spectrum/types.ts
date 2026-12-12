@@ -1,4 +1,8 @@
+export type SpectrumBackend = 'auto' | 'webgl' | 'canvas';
+
 export type SpectrumSettings = {
+  renderer: SpectrumBackend;
+  reuseRows: boolean;
   preset: 'balanced' | 'transient' | 'frequency' | 'raw' | 'custom';
   fftSize: 1024 | 2048 | 4096;
   hopSize: 64 | 128 | 256 | 512;

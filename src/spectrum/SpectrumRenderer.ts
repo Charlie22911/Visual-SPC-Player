@@ -1,7 +1,15 @@
-import type { SpectrumFrame,SpectrumSettings } from './types';
+import type { SpectrumBackend,SpectrumFrame,SpectrumSettings } from './types';
 import { spectrumColor,spectrumColumns,spectrumTaps,spectrumTimeRow,type SpectrumMeta } from './displayMath';
 type Row=SpectrumMeta&{serial:number;revision:number};
-export type SpectrumRenderStats={backend:string;draws:number;uploaded:number;projected:number;pending:number;bytes:number};
+const softwareAdapter = /swiftshader|llvmpipe|softpipe|software rasterizer|basic render driver|\bwarp\b/i;
+
+function adapterName(gl: WebGL2RenderingContext): string {
+ const info=gl.getExtension('WEBGL_debug_renderer_info');
+ return info?gl.getParameter(info.UNMASKED_RENDERER_WEBGL):'';
+}
+
+const canvasBackground = new Uint32Array(Uint8Array.of(2, 5, 12, 255).buffer)[0];
+export type SpectrumRenderStats={backend:string;adapter:string;draws:number;uploaded:number;projected:number;pending:number;bytes:number};
 const vertex=`#version 300 es
 void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*vec2(2,-2)+vec2(-1,1),0,1);}`;
 const project=`#version 300 es
@@ -46,22 +54,35 @@ export class SpectrumRenderer {
  private tapSlots=new Int32Array(9);private tapWeights=new Float32Array(9);
  private cpuRaw=new Map<number,Float32Array>();private cpuProjected=new Map<number,Float32Array>();
  private image:ImageData|null=null;
+ private pixels=new Uint32Array(0);
+ private previousTimeData=new Float32Array(0);
+ private previousTick: number | null = null;
+ private canvasSourceRows: Float32Array[] = [];
  private paletteData=new Uint8Array(1024);
+ private palettePixels=new Uint32Array(this.paletteData.buffer);
+ private adapter='';
+ private backend='Canvas';
  private counters={draws:0,uploaded:0,projected:0,bytes:0};
- constructor(private canvas:HTMLCanvasElement,forceCpu=false) {
-  if(!forceCpu){
-   const probe=document.createElement('canvas'),test=probe.getContext('webgl2');
+ constructor(private canvas:HTMLCanvasElement, preference:SpectrumBackend='auto') {
+  if(preference!=='canvas'){
+   const attributes:WebGLContextAttributes={alpha:false,antialias:false,depth:false,stencil:false,preserveDrawingBuffer:false,
+    failIfMajorPerformanceCaveat:preference==='auto'};
+   const probe=document.createElement('canvas'),test=probe.getContext('webgl2',attributes);
    let supported=false;
-   if(test?.getExtension('EXT_color_buffer_float')){
+   if(test?.getExtension('EXT_color_buffer_float')&&(preference==='webgl'||!softwareAdapter.test(adapterName(test)))){
     // Probe programs on a disposable context before claiming the visible canvas.
     // A failed WebGL initialization must leave that canvas available to 2D.
     this.gl=test;
     try{const a=this.program(project),b=this.program(display);test.deleteProgram(a);test.deleteProgram(b);supported=true;}catch{supported=false;}finally{this.gl=null;}
    }
    test?.getExtension('WEBGL_lose_context')?.loseContext();
-   if(supported)this.gl=canvas.getContext('webgl2',{alpha:false,antialias:false,depth:false,stencil:false,preserveDrawingBuffer:false});
+   if(supported)this.gl=canvas.getContext('webgl2',attributes);
+   if(!this.gl&&preference==='webgl')throw new Error('WebGL 2 is unavailable for the spectrogram. Choose Auto or Canvas in Settings.');
   }
-  if(this.gl){const g=this.gl;g.getExtension('EXT_color_buffer_float');this.programs=[this.program(project),this.program(display)];this.framebuffer=g.createFramebuffer();g.disable(g.BLEND);g.disable(g.DEPTH_TEST);g.disable(g.DITHER);}
+  if(this.gl){const g=this.gl;
+   this.adapter=adapterName(g);
+   this.backend=softwareAdapter.test(this.adapter)?'WebGL 2 (software)':'WebGL 2';
+   g.getExtension('EXT_color_buffer_float');this.programs=[this.program(project),this.program(display)];this.framebuffer=g.createFramebuffer();g.disable(g.BLEND);g.disable(g.DEPTH_TEST);g.disable(g.DITHER);}
   else {this.context=canvas.getContext('2d',{alpha:false});if(!this.context)throw new Error('No compatible spectrum canvas is available.');}
  }
  private program(fragment:string){
@@ -77,7 +98,7 @@ export class SpectrumRenderer {
   if(target===g.TEXTURE_2D_ARRAY)g.texStorage3D(target,1,format,width,height,layers);else g.texStorage2D(target,1,format,width,height);
   if(g.getError()!==g.NO_ERROR)throw new Error('Spectrum graphics storage could not be allocated.');return t;
  }
- private resetRows(){this.rows=[];this.slots=Array(this.capacity);this.pending=[];this.serial=0;this.cpuRaw.clear();this.cpuProjected.clear();}
+ private resetRows(){this.rows=[];this.slots=Array(this.capacity);this.pending=[];this.serial=0;this.cpuRaw.clear();this.cpuProjected.clear();this.canvasSourceRows.length=0;this.previousTick=null;}
  configure(settings:SpectrumSettings,width:number,height:number){
   width=Math.max(1,Math.round(width));height=Math.max(1,Math.round(height));
   const old=this.settings,g=this.gl;
@@ -100,7 +121,13 @@ export class SpectrumRenderer {
     if(g.checkFramebufferStatus(g.FRAMEBUFFER)!==g.FRAMEBUFFER_COMPLETE)throw new Error('Floating-point spectrum rendering is unavailable.');g.bindFramebuffer(g.FRAMEBUFFER,null);
    }
   }
-  if(output){this.canvas.width=width;this.canvas.height=height;this.timeData=new Float32Array(height*8);if(g)this.texture(3,g.TEXTURE_2D,g.RGBA32F,2,height);else this.image=this.context!.createImageData(width,height);}
+  if(output){this.canvas.width=width;this.canvas.height=height;this.timeData=new Float32Array(height*8);if(g)this.texture(3,g.TEXTURE_2D,g.RGBA32F,2,height);else {
+    this.image=this.context!.createImageData(width,height);
+    this.pixels=new Uint32Array(this.image.data.buffer);
+    this.previousTimeData=new Float32Array(height*8);
+   }}
+  if(!g&&(projection||output||colors||old.seconds!==settings.seconds||old.floorDb!==settings.floorDb||
+      old.ceilingDb!==settings.ceilingDb||old.reuseRows!==settings.reuseRows))this.previousTick=null;
   if(colors){for(let i=0;i<256;++i)this.paletteData.set(spectrumColor(i,settings.difference?'grayscale':settings.palette),i*4);
    if(g){this.texture(4,g.TEXTURE_2D,g.RGBA8,256,1);g.texSubImage2D(g.TEXTURE_2D,0,0,0,256,1,g.RGBA,g.UNSIGNED_BYTE,this.paletteData);}}
  }
@@ -142,8 +169,12 @@ export class SpectrumRenderer {
  }
  draw(audible:number,generation:number){
   if(!this.settings)return;
+  const step=this.settings.seconds*32000/this.height;
+  // Anchor the Canvas time grid to playback so a retained row keeps its sampling interval after scrolling.
+  const tick=!this.gl&&this.settings.reuseRows?Math.floor(audible/step):null;
+  const sampleFrame=tick===null?audible:tick*step;
   this.timeData.fill(0);
-  if(this.generation===generation)for(let y=0;y<this.height;++y){const p=spectrumTimeRow(this.rows,audible,y,this.height,this.settings,this.timePlan);if(!p)continue;
+  if(this.generation===generation)for(let y=0;y<this.height;++y){const p=spectrumTimeRow(this.rows,sampleFrame,y,this.height,this.settings,this.timePlan,tick??undefined);if(!p)continue;
    let valid=true;for(let i=p.first;i<=p.last;++i)if(this.rows[i].revision!==this.revision){valid=false;break;}if(!valid)continue;
    if(p.phase&&this.slots[p.next]?.revision!==this.revision){p.phase=0;p.lowWeight=1;}
    const at=y*8;this.timeData[at]=p.slot;this.timeData[at+1]=p.count;this.timeData[at+2]=p.next;this.timeData[at+3]=p.phase;this.timeData[at+4]=p.lowWeight;
@@ -153,13 +184,50 @@ export class SpectrumRenderer {
    this.bind(0,g.TEXTURE_2D_ARRAY,this.textures[1]);this.bind(1,g.TEXTURE_2D,this.textures[3]);g.texSubImage2D(g.TEXTURE_2D,0,0,0,2,this.height,g.RGBA,g.FLOAT,this.timeData);this.bind(2,g.TEXTURE_2D,this.textures[4]);
    for(const [name,value]of [['projectedData',0],['timeRows',1],['palette',2],['pageHeight',this.pageHeight],['capacity',this.capacity]] as const)g.uniform1i(this.uniform(p,name),value);
    g.uniform1f(this.uniform(p,'floorDb'),this.settings.floorDb);g.uniform1f(this.uniform(p,'ceilingDb'),this.settings.ceilingDb);g.drawArrays(g.TRIANGLES,0,3);
-  }else if(this.image){const data=this.image.data,s=this.settings;
-   for(let y=0;y<this.height;++y){const at=y*8,slot=this.timeData[at],count=this.timeData[at+1],next=this.timeData[at+2],phase=this.timeData[at+3],lowWeight=this.timeData[at+4];
-    for(let x=0;x<this.width;++x){const out=(y*this.width+x)*4;if(!count){data[out]=2;data[out+1]=5;data[out+2]=12;data[out+3]=255;continue;}let power=0;for(let i=0;i<count;++i)power+=this.cpuProjected.get((slot+i)%this.capacity)?.[x]??0;power/=count;if(phase)power=power*lowWeight+(this.cpuProjected.get(next)?.[x]??0)*phase;const db=10*Math.log10(Math.max(1e-12,power)),index=Math.max(0,Math.min(255,Math.floor((db-s.floorDb)/Math.max(1,s.ceilingDb-s.floorDb)*255)))*4;data[out]=this.paletteData[index];data[out+1]=this.paletteData[index+1];data[out+2]=this.paletteData[index+2];data[out+3]=255;}
-   }this.context!.putImageData(this.image,0,0);
-  }++this.counters.draws;
+  }else if(!this.drawCanvas(tick))return;
+  ++this.counters.draws;
  }
- stats():SpectrumRenderStats{return {backend:this.gl?'WebGL 2':'Canvas fallback',...this.counters,pending:this.pending.length};}
+ private drawCanvas(tick: number | null) {
+  const { width, height, pixels, timeData, previousTimeData } = this;
+  const shift=tick!==null&&this.previousTick!==null?tick-this.previousTick:height;
+  const canReuse=shift>=0&&shift<height;
+  if(canReuse&&shift>0)pixels.copyWithin(shift*width,0,(height-shift)*width);
+
+  const { floorDb, ceilingDb } = this.settings;
+  const dbRange=Math.max(1,ceilingDb-floorDb);
+  let changed=!canReuse||shift!==0;
+  for(let y=0;y<height;++y){
+   const offset=y*8;
+   const slot=timeData[offset],count=timeData[offset+1],next=timeData[offset+2];
+   const phase=timeData[offset+3],lowWeight=timeData[offset+4];
+   const previous=(y-shift)*8;
+   if(canReuse&&y>=shift&&count===previousTimeData[previous+1]&&
+      (!count||(slot===previousTimeData[previous]&&phase===previousTimeData[previous+3]&&
+       (!phase||next===previousTimeData[previous+2]))))continue;
+
+   changed=true;
+   const start=y*width;
+   if(!count){pixels.fill(canvasBackground,start,start+width);continue;}
+   const sources=this.canvasSourceRows;
+   sources.length=count;
+   for(let i=0;i<count;++i)sources[i]=this.cpuProjected.get((slot+i)%this.capacity)!;
+   const following=phase?this.cpuProjected.get(next):undefined;
+   for(let x=0;x<width;++x){
+    let power=sources[0][x];
+    for(let i=1;i<count;++i)power+=sources[i][x];
+    power/=count;
+    if(following)power=power*lowWeight+following[x]*phase;
+    const db=10*Math.log10(Math.max(1e-12,power));
+    const level=Math.max(0,Math.min(255,Math.floor((db-floorDb)/dbRange*255)));
+    pixels[start+x]=this.palettePixels[level];
+   }
+  }
+  if(tick!==null)previousTimeData.set(timeData);
+  this.previousTick=tick;
+  if(changed)this.context!.putImageData(this.image!,0,0);
+  return changed;
+ }
+ stats():SpectrumRenderStats{return {backend:this.backend,adapter:this.adapter,...this.counters,pending:this.pending.length};}
  /** Diagnostic-only numeric readback. Never used during live rendering. */
  readProjected(slot:number){
   if(!this.gl)return this.cpuProjected.get(slot)?.slice()??new Float32Array(this.width);

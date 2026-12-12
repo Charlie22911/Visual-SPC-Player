@@ -142,7 +142,7 @@ export default function App() {
   useEffect(() => {
     if (!footerTarget) return;
     const refreshTitles = () => footerTarget.querySelectorAll<HTMLElement>('.legend, .visual-status > span, .map-metric-inspector, .waterfall-inspector').forEach(node => {
-      node.title = node.textContent ?? '';
+      node.title = [node.textContent, node.dataset.adapter].filter(Boolean).join(' · ');
     });
     const observer = new MutationObserver(refreshTitles);
     observer.observe(footerTarget, { childList: true, characterData: true, subtree: true });
@@ -807,6 +807,24 @@ export default function App() {
                     {[30, 60].map((value) => <button key={value} className={hz === value ? 'active' : ''} aria-pressed={hz === value} onClick={() => { setHz(value as 30 | 60); setSettingsSaveStatus(''); }}>{value} Hz</button>)}
                     <button className={hz === 'display' ? 'active' : ''} aria-pressed={hz === 'display'} onClick={() => { setHz('display'); setSettingsSaveStatus(''); }}>Display · {detectedDisplayHz ?? '…'} Hz</button>
                   </div>
+                </div>
+                <div className="setting-row">
+                  <div><strong>Spectrogram renderer</strong><span>Auto prefers hardware WebGL 2 and uses Canvas when acceleration is unavailable. Select WebGL 2 or Canvas to use a specific renderer. The browser controls which adapter WebGL uses.</span></div>
+                  <select aria-label="Spectrogram renderer" value={spectrum.renderer} onChange={event => {
+                    setSpectrum({ ...spectrum, renderer: event.target.value as typeof spectrum.renderer });
+                    setSettingsSaveStatus('');
+                  }}>
+                    <option value="auto">Auto (default)</option>
+                    <option value="webgl">WebGL 2</option>
+                    <option value="canvas">Canvas (CPU)</option>
+                  </select>
+                </div>
+                <div className="setting-row">
+                  <div><strong>Reuse Canvas spectrogram rows</strong><span>Scroll existing rows by whole pixels and render new or changed rows as playback advances.</span></div>
+                  <input type="checkbox" aria-label="Reuse Canvas spectrogram rows" checked={spectrum.reuseRows} onChange={event => {
+                    setSpectrum({ ...spectrum, reuseRows: event.target.checked });
+                    setSettingsSaveStatus('');
+                  }} />
                 </div>
                 <div className="setting-row">
                   <div><strong>Activity persistence</strong><span>Keep recent reads, writes, and execution visible in Activity, Byte values, and Bits. Activity with bytes underneath uses synchronized samples and bypasses persistence.</span></div>

@@ -70,6 +70,7 @@ const readSpectrumStorage = (text: string | null) => {
   catch { return { ...defaultSpectrumSettings }; }
 };
 const nativeSpectrum = (value: Record<string, unknown>): SpectrumSettings => normalizeSpectrumSettings({
+  renderer: value.spectrumRenderer, reuseRows: value.spectrumReuseRows,
   preset: spectrumPresets[value.spectrumPreset as number],
   palette: spectrumPalettes[value.spectrumPalette as number],
   sampling: samplingModes[value.spectrumSampling as number],
@@ -209,6 +210,7 @@ export const parseSettingsFile = (text: string): AppSettings => {
   if (['mapSampling', 'waterfallSampling'].some(key => native[key] !== undefined && !samplingModes.includes(native[key] as string))
     || (native.waterfallTemporal !== undefined && typeof native.waterfallTemporal !== 'boolean')
     || !optionalNumber('waterfallTemporalMs', 10, 200, true)
+    || !optionalChoice('spectrumRenderer', ['auto', 'webgl', 'canvas']) || !optionalChoice('spectrumReuseRows', [true, false])
     || !optionalChoice('spectrumPreset', [0, 1, 2, 3, 4]) || !optionalChoice('spectrumPalette', [0, 1, 2])
     || !optionalChoice('spectrumSampling', [0, 1, 2]) || !optionalChoice('spectrumFft', [1024, 2048, 4096])
     || !optionalChoice('spectrumHop', [64, 128, 256, 512]) || !optionalChoice('spectrumSeconds', [2, 5, 10])
@@ -265,6 +267,7 @@ export const serializeSettingsFile = (settings: AppSettings) => {
     version: 3,
     settings: shared,
     native: { mapSampling, waterfallSampling, waterfallTemporal, waterfallTemporalMs,
+      spectrumRenderer: spectrum.renderer, spectrumReuseRows: spectrum.reuseRows,
       spectrumPreset: spectrumPresets.indexOf(spectrum.preset), spectrumPalette: spectrumPalettes.indexOf(spectrum.palette),
       spectrumSampling: samplingModes.indexOf(spectrum.sampling), spectrumFft: spectrum.fftSize,
       spectrumHop: spectrum.hopSize, spectrumSeconds: spectrum.seconds, spectrumTemporalMs: spectrum.temporalMs,

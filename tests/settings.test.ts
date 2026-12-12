@@ -95,7 +95,7 @@ test('native spectrum choices import and export without losing independent displ
     spectrumSeconds: 10, spectrumTemporalMs: 75, spectrumDifference: true, spectrumLog: false,
     spectrumTemporal: true, spectrumFloor: -105, spectrumCeiling: -10 };
   const settings = parseSettingsFile(JSON.stringify({ format: 'visual-spc-player-settings', version: 3, settings: defaultSettings, native }));
-  expect(settings.spectrum).toEqual({ preset: 'frequency', palette: 'heat', fftSize: 4096, hopSize: 128, sampling: 'area',
+  expect(settings.spectrum).toEqual({ renderer: 'auto', reuseRows: true, preset: 'frequency', palette: 'heat', fftSize: 4096, hopSize: 128, sampling: 'area',
     seconds: 10, temporalMs: 75, difference: true, logarithmic: false, temporal: true, floorDb: -105, ceilingDb: -10 });
   expect(JSON.parse(serializeSettingsFile(settings)).native).toMatchObject(native);
   saveStoredSettings(settings);
@@ -105,4 +105,12 @@ test('native spectrum choices import and export without losing independent displ
 test.each([{ spectrumPreset: 'balanced' }, { spectrumFft: 1536 }, { spectrumHop: 32 }, { spectrumPalette: 3 }, { spectrumSampling: 4 },
   { spectrumSeconds: 3 }, { spectrumTemporalMs: -1 }, { spectrumTemporal: 'on' }, { spectrumFloor: -121 }, { spectrumCeiling: 1 }])('rejects invalid native spectrum preference %j', native => {
   expect(() => parseSettingsFile(JSON.stringify({ format: 'visual-spc-player-settings', version: 3, settings: defaultSettings, native }))).toThrow('invalid value');
+});
+
+test('web spectrum renderer and row reuse survive import, export and browser storage', () => {
+  expect(defaultSettings.spectrum).toMatchObject({ renderer: 'auto', reuseRows: true });
+  const settings = { ...defaultSettings, spectrum: { ...defaultSettings.spectrum, renderer: 'canvas' as const, reuseRows: false } };
+  expect(parseSettingsFile(serializeSettingsFile(settings))).toEqual(settings);
+  expect(saveStoredSettings(settings).ok).toBe(true);
+  expect(loadStoredSettings().settings).toEqual(settings);
 });
