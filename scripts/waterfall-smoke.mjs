@@ -135,7 +135,7 @@ await page.getByRole('button', { name: 'Play', exact: true }).waitFor();
 await page.waitForFunction(readSample, true);
 const paused = await sample(page); await page.waitForTimeout(300); assert.equal((await sample(page)).records, paused.records);
 await page.getByRole('button', { name: 'Settings', exact: true }).click();
-await page.locator('.setting-row select').selectOption('grayscale');
+await page.locator('.setting-row select').filter({ has: page.getByRole('option', { name: 'Grayscale', exact: true }) }).selectOption('grayscale');
 const downloadPromise = page.waitForEvent('download'); await page.getByRole('button', { name: 'Export settings', exact: true }).click();
 const exported = JSON.parse(await readFile(await (await downloadPromise).path(), 'utf8'));
 assert.equal(exported.version, 3); assert.equal(exported.settings.geometry, 'waterfall');

@@ -96,7 +96,7 @@ const bitPixels = new Set();
 for (let i = 0; i < 12; i++) { bitPixels.add((await canvas.evaluate(readMemoryCanvas, { x: 0x34 * 4, y: 0x12 * 2, width: 4, height: 2 })).join(',')); await page.waitForTimeout(30); }
 assert(bitPixels.size > 1, 'Actual bit pixels must change with the running INC fixture');
 await page.getByRole('button', { name: 'Settings', exact: true }).click();
-await page.locator('.setting-row select').selectOption('grayscale');
+await page.locator('.setting-row select').filter({ has: page.getByRole('option', { name: 'Grayscale', exact: true }) }).selectOption('grayscale');
 await page.getByRole('button', { name: 'ARAM', exact: true }).click();
 await selectMemoryView(page, 'xor');
 await page.waitForFunction(() => {
