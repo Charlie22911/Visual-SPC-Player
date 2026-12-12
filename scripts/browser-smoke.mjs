@@ -130,7 +130,11 @@ while (xorChecks < 12 && Date.now() < xorDeadline) {
 assert.equal(xorChecks, 12, 'XOR checks require continuous retained intervals');
 assert(sawChange, 'XOR pixels must match real retained byte changes');
 await selectMemoryView(page, 'density');
-assert.deepEqual(await canvas.evaluate(readMemoryCanvas, { x: 0, y: 0x80 }), [0, 0, 0, 255]);
+await page.waitForFunction(c => {
+  const history = window.memoryRuntime().history, record = history.latest();
+  if (!record || !history.previous(record)) return false;
+  return window.readMemoryCanvas(c, { x: 0, y: 0x80 }).join(',') === '0,0,0,255';
+}, await canvas.elementHandle(), { polling: 100, timeout: 10_000 });
 await selectMemoryView(page, 'bits');
 await page.getByRole('button', { name: '1:1', exact: true }).click();
 const mapViewport = await canvas.evaluate(c => ({ scale: c.dataset.viewScale, x: c.dataset.offsetX, y: c.dataset.offsetY }));
