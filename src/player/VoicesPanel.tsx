@@ -10,7 +10,10 @@ const headers = ['Voice', 'L', 'R', 'Pitch', 'BRR', 'Source', 'Envelope', 'ADSR'
 const columnCharacters = [5, 4, 4, 5, 5, 6, 12, 6, 4, 4, 4, 7, 13];
 const hex = (value: number, digits: number) => '$' + value.toString(16).toUpperCase().padStart(digits, '0');
 
-export function VoicesPanel({ stream, generation, onError }: LiveStateProps) {
+export function VoicesPanel({ stream, generation, onError, selectedVoice, onSelect }: LiveStateProps & {
+  selectedVoice?: number | null;
+  onSelect?(voice: number | null): void;
+}) {
   const root = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const rows = Array.from(root.current!.querySelectorAll('tbody tr'), row => ({
@@ -47,7 +50,11 @@ export function VoicesPanel({ stream, generation, onError }: LiveStateProps) {
           <colgroup>{columnCharacters.map((characters, index) => <col key={index} style={{ width: `calc(${characters}ch + 1.5em)` }} />)}</colgroup>
           <thead><tr>{headers.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
           <tbody>{Array.from({ length: 8 }, (_, index) => (
-            <tr key={index}><td style={{ color: `rgb(${voiceColors[index].slice(0, 3).join(',')})` }}>{index + 1}</td>{headers.slice(1).map((label, column) => (
+            <tr key={index} className={selectedVoice === index ? 'selected' : ''}>
+              <td style={{ color: `rgb(${voiceColors[index].slice(0, 3).join(',')})` }}>
+                {onSelect ? <button aria-label={`Highlight voice ${index + 1} in table`} aria-pressed={selectedVoice === index}
+                  onClick={() => onSelect(index === selectedVoice ? null : index)}>{index + 1}</button> : index + 1}
+              </td>{headers.slice(1).map((label, column) => (
               <td key={label}>{column === 5 ? <><div className="meter-label"><span className="voice-envelope-value">$000</span></div><div className="meter"><i style={{ width: '0%' }} /></div></> : '—'}</td>
             ))}</tr>
           ))}</tbody>

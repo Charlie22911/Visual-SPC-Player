@@ -79,15 +79,21 @@ void theme(float scale) {
     ImGui::GetStyle() = ImGuiStyle();
     ImGui::StyleColorsDark();
     auto& style = ImGui::GetStyle();
-    style.WindowRounding = 0; style.ChildRounding = 8; style.FrameRounding = 6; style.GrabRounding = 6;
-    style.FramePadding = ImVec2(9, 6); style.ItemSpacing = ImVec2(9, 8);
-    style.Colors[ImGuiCol_WindowBg] = ImVec4(0.025f, 0.045f, 0.075f, 1);
-    style.Colors[ImGuiCol_ChildBg] = ImVec4(0.03f, 0.055f, 0.085f, 1);
-    style.Colors[ImGuiCol_Button] = ImVec4(0.06f, 0.12f, 0.16f, 1);
-    style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.1f, 0.3f, 0.3f, 1);
-    style.Colors[ImGuiCol_Header] = ImVec4(0.06f, 0.23f, 0.23f, 1);
-    style.Colors[ImGuiCol_CheckMark] = ImVec4(0.4f, 1, 0.85f, 1);
-    style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.4f, 1, 0.85f, 1);
+    style.WindowRounding = 0; style.ChildRounding = 4; style.FrameRounding = 5; style.GrabRounding = 4;
+    style.FramePadding = ImVec2(9, 5); style.ItemSpacing = ImVec2(6, 6);
+    style.WindowPadding = ImVec2(12, 10); style.CellPadding = ImVec2(7, 5);
+    const auto rgb = [](int r, int g, int b) { return ImVec4(r/255.f, g/255.f, b/255.f, 1); };
+    auto* c = style.Colors;
+    c[ImGuiCol_WindowBg] = c[ImGuiCol_ChildBg] = rgb(16,20,28);
+    c[ImGuiCol_PopupBg] = rgb(21,27,37);
+    c[ImGuiCol_Text] = rgb(236,241,247); c[ImGuiCol_TextDisabled] = rgb(156,174,194);
+    c[ImGuiCol_Separator] = c[ImGuiCol_Border] = rgb(41,49,62);
+    c[ImGuiCol_TableBorderLight] = c[ImGuiCol_TableBorderStrong] = c[ImGuiCol_Border];
+    c[ImGuiCol_FrameBg] = c[ImGuiCol_Button] = c[ImGuiCol_TableHeaderBg] = rgb(32,40,53);
+    c[ImGuiCol_ButtonHovered] = c[ImGuiCol_HeaderHovered] = c[ImGuiCol_FrameBgHovered] = rgb(40,64,70);
+    c[ImGuiCol_Header] = c[ImGuiCol_HeaderActive] = c[ImGuiCol_ButtonActive] = c[ImGuiCol_FrameBgActive] = rgb(23,61,58);
+    c[ImGuiCol_CheckMark] = c[ImGuiCol_SliderGrab] = c[ImGuiCol_PlotHistogram] = rgb(105,229,197);
+    c[ImGuiCol_SliderGrabActive] = rgb(158,250,227);
     style.ScaleAllSizes(scale); style.FontScaleDpi = scale;
 }
 }
@@ -117,7 +123,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         visual_spc::PlayerUI ui(window, *graphics); player = &ui;
         DragAcceptFiles(window, TRUE);
         int argc = 0; auto** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-        unsigned smokeSeconds = 0; bool smokeSpectrum = false,smokeStress=false,smokeLifecycle=false;
+        unsigned smokeSeconds = 0; bool smokeSpectrum = false,smokeStress=false,smokeLifecycle=false,smokeWorkspace=false;
         std::filesystem::path spectrumReport;
         std::vector<std::filesystem::path> paths;
         if (argv) {
@@ -125,6 +131,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 if (std::wstring(argv[i]) == L"--smoke-seconds" && i + 1 < argc) smokeSeconds = static_cast<unsigned>(_wtoi(argv[++i]));
                 else if (std::wstring(argv[i]) == L"--smoke-spectrogram" && i + 1 < argc) { smokeSpectrum=true; smokeSeconds=static_cast<unsigned>(_wtoi(argv[++i])); }
                 else if (std::wstring(argv[i]) == L"--smoke-spectrum-lifecycle" && i+1<argc) { smokeSpectrum=true; smokeLifecycle=true; smokeSeconds=static_cast<unsigned>(_wtoi(argv[++i])); }
+                else if (std::wstring(argv[i]) == L"--smoke-workspace" && i+1<argc) { smokeWorkspace=true; smokeSeconds=static_cast<unsigned>(_wtoi(argv[++i])); }
                 else if (std::wstring(argv[i]) == L"--spectrum-stress") smokeStress=true;
                 else if (std::wstring(argv[i]) == L"--spectrum-report" && i+1<argc) spectrumReport=argv[++i];
                 else paths.emplace_back(argv[i]);
@@ -132,11 +139,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             LocalFree(argv);
         }
         if (smokeSeconds) ui.setSmokeVolume(smokeSpectrum,smokeStress);
+        if (smokeWorkspace) ui.setSmokeWorkspace(0);
         if (!paths.empty()) ui.open(paths);
         ShowWindow(window, show); UpdateWindow(window);
         LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
         double deadline = 0;
-        double previousRate = 0;
+        double previousTimedRate = 0;
+        using Clock = std::chrono::steady_clock;
+        const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        visual_spc::FrameTiming timing;
+        Clock::time_point lastPresent{};
+        double swapWait = 0, maintenance = 0, timingRate = 0;
+        auto resetTiming = [&] {
+            graphics->resetTiming();
+            timing.reset();
+            ui.setTiming(timing.summary);
+            lastPresent = {};
+            swapWait = maintenance = 0;
+        };
         HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!timer) timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
         if (!timer) throw std::runtime_error("Frame pacing timer is unavailable");
@@ -152,50 +172,122 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 TranslateMessage(&message); DispatchMessageW(&message);
             }
             if (quit) break;
-            ui.tick();
             const auto now = std::chrono::steady_clock::now();
             if (smokeSeconds && now - began >= std::chrono::seconds(smokeSeconds)) { if(!spectrumReport.empty()) ui.writeSpectrumReport(spectrumReport); DestroyWindow(window); continue; }
-            if(smokeLifecycle && smokeSeconds) {
+            if((smokeLifecycle || smokeWorkspace) && smokeSeconds) {
                 const auto elapsed=std::chrono::duration<double>(now-began).count();
                 const unsigned phase=std::min(4u,static_cast<unsigned>(elapsed*5/smokeSeconds));
                 if(phase!=lifecyclePhase) {
-                    lifecyclePhase=phase; ui.setSmokePanel(phase%2==0?3:phase==1?0:4);
-                    if(phase==3 && !paths.empty()) ui.open(paths);
+                    lifecyclePhase=phase;
+                    if (smokeWorkspace) ui.setSmokeWorkspace(phase);
+                    else {
+                        ui.setSmokePanel(phase%2==0?3:phase==1?0:4);
+                        if(phase==3 && !paths.empty()) ui.open(paths);
+                    }
                 }
             }
             if (now - refreshAt > std::chrono::seconds(1)) { const auto refresh = refreshRate(window); ui.setDisplayRate(refresh.first, refresh.second); refreshAt = now; }
             if (dpiChanged) { theme(GetDpiForWindow(window) / 96.0f); dpiChanged = false; }
             try {
-                if (resizeWidth && resizeHeight) { graphics->resize(resizeWidth, resizeHeight); resizeWidth = resizeHeight = 0; }
-                ui.maintainGraphics(!minimized);
-                if (minimized) { MsgWaitForMultipleObjectsEx(0, nullptr, 33, QS_ALLINPUT, MWMO_INPUTAVAILABLE); continue; }
-                LARGE_INTEGER ticks{}; QueryPerformanceCounter(&ticks);
-                const double selected = visual_spc::effectiveDrawRate(ui.targetRate(), ui.continuous());
-                const double current = static_cast<double>(ticks.QuadPart), period = static_cast<double>(frequency.QuadPart) / selected;
-                if (selected != previousRate || (messages && !ui.continuous())) deadline = current;
-                previousRate = selected;
-                if (deadline < current - period) deadline = current;
-                if (current < deadline) {
-                    LARGE_INTEGER due{}; due.QuadPart = -static_cast<LONGLONG>((deadline - current) * 10000000 / frequency.QuadPart);
-                    SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
-                    MsgWaitForMultipleObjectsEx(1, &timer, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE); continue;
+                if (resizeWidth && resizeHeight) {
+                    graphics->resize(resizeWidth, resizeHeight);
+                    resizeWidth = resizeHeight = 0;
+                    resetTiming();
                 }
+                if (minimized) {
+                    resetTiming();
+                    ui.tick();
+                    ui.maintainGraphics(false);
+                    previousTimedRate = 0;
+                    MsgWaitForMultipleObjectsEx(0, nullptr, 33, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    continue;
+                }
+
+                if (graphics->smooth() != ui.smoothPresentation()) {
+                    if (!graphics->setSmooth(ui.smoothPresentation())) ui.presentationFailed();
+                    resetTiming();
+                }
+                const auto pacing = ui.pacing();
+                const bool continuous = ui.continuous();
+                const unsigned interval = continuous ? pacing.syncInterval : 0;
+                const double rate = visual_spc::effectiveDrawRate(pacing.rate(), continuous);
+                if (rate != timingRate) {
+                    resetTiming();
+                    timingRate = rate;
+                }
+                if (!timing.summary.targetHz) {
+                    timing.summary.targetHz = rate;
+                    ui.setTiming(timing.summary);
+                }
+                double period = 0;
+                if (!interval) {
+                    period = static_cast<double>(frequency.QuadPart) / rate;
+                    LARGE_INTEGER ticks{}; QueryPerformanceCounter(&ticks);
+                    const double current = static_cast<double>(ticks.QuadPart);
+                    if (rate != previousTimedRate || (messages && !continuous)) deadline = current;
+                    previousTimedRate = rate;
+                    if (current < deadline) {
+                        LARGE_INTEGER due{};
+                        due.QuadPart = -std::max(1LL, static_cast<LONGLONG>((deadline - current) * 10000000 / frequency.QuadPart));
+                        if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+                            throw std::runtime_error("Could not schedule the next frame");
+                        MsgWaitForMultipleObjectsEx(1, &timer, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                        continue;
+                    }
+                } else {
+                    // Waiting on a separate timer can miss the swap chain's render window.
+                    previousTimedRate = 0;
+                }
+
                 const auto latency = graphics->latencyHandle();
-                if (MsgWaitForMultipleObjectsEx(1, &latency, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE) != WAIT_OBJECT_0) continue;
+                const auto waitStart = Clock::now();
+                const auto ready = MsgWaitForMultipleObjectsEx(1, &latency, 33, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                const auto cpuStart = Clock::now();
+                swapWait += ms(cpuStart - waitStart);
+                if (ready == WAIT_FAILED) throw std::runtime_error("Could not wait for the swap chain");
+                // Keep draining audio and library queues if the compositor stalls.
+                if (ready == WAIT_TIMEOUT) {
+                    ui.tick();
+                    maintenance += ms(Clock::now() - cpuStart);
+                }
+                if (ready != WAIT_OBJECT_0) continue;
+
+                ui.tick();
+                const auto gpuMs = graphics->beginTiming();
+                ui.maintainGraphics();
                 ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
                 ui.draw(); ImGui::Render(); graphics->begin(); ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-                const auto presented = graphics->present();
-                if (presented == DXGI_STATUS_OCCLUDED) MsgWaitForMultipleObjectsEx(0, nullptr, 33, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                graphics->endTiming();
+                const auto submit = Clock::now();
+                const auto presented = graphics->present(interval ? interval : 1);
+                const auto done = Clock::now();
                 visual_spc::checkGpu(presented);
-                deadline += period;
+                if (presented == DXGI_STATUS_OCCLUDED) {
+                    resetTiming();
+                    MsgWaitForMultipleObjectsEx(0, nullptr, 33, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                } else {
+                    if (lastPresent != Clock::time_point{}) {
+                        timing.record({ms(done - lastPresent), maintenance + ms(submit - cpuStart),
+                            swapWait, ms(done - submit), gpuMs}, rate);
+                        ui.setTiming(timing.summary);
+                    }
+                    lastPresent = done;
+                    swapWait = maintenance = 0;
+                }
+                if (!interval) {
+                    LARGE_INTEGER ticks{}; QueryPerformanceCounter(&ticks);
+                    deadline = visual_spc::nextFrameDeadline(deadline, period, static_cast<double>(ticks.QuadPart));
+                }
             } catch (const std::exception&) {
                 const auto removed = graphics->device->GetDeviceRemovedReason();
                 if (SUCCEEDED(removed)) throw;
                 ImGui_ImplDX11_Shutdown(); dxBackend = false;
                 graphics = std::make_unique<visual_spc::D3DDevice>(window);
                 ui.graphicsReset(*graphics);
+                resetTiming();
                 if (!ImGui_ImplDX11_Init(graphics->device.Get(), graphics->context.Get())) throw;
                 dxBackend = true;
+                previousTimedRate = 0;
             }
         }
         CloseHandle(timer); player = nullptr;

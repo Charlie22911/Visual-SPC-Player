@@ -25,7 +25,7 @@ bool unit(const nlohmann::json& value, const char* key, bool optional = false) {
 }
 }
 nlohmann::json settingsJson(const Settings& s) {
-    return {{"format", "visual-spc-player-settings"}, {"version", 3}, {"native", {{"spectrumPalette",s.spectrumPalette}, {"spectrumPreset",s.spectrumPreset}, {"spectrumFft",s.spectrumFft}, {"spectrumHop",s.spectrumHop}, {"spectrumSampling",s.spectrumSampling}, {"spectrumSeconds",s.spectrumSeconds}, {"spectrumTemporalMs",s.spectrumTemporalMs}, {"spectrumDifference",s.spectrumDifference}, {"spectrumLog",s.spectrumFrequencyScale==SpectrumFrequencyScale::Log}, {"spectrumFrequencyScale",spectrumFrequencyScaleNames.at(static_cast<size_t>(s.spectrumFrequencyScale))}, {"spectrumTemporal",s.spectrumTemporal}, {"spectrumFloor",s.spectrumFloor}, {"spectrumCeiling",s.spectrumCeiling}, {"spectrogram", s.spectrogram}, {"waterfallTemporalMs", s.waterfallTemporalMs}, {"waterfallTemporal", s.waterfallTemporal}, {"mapSampling", std::array{"nearest", "smooth", "area"}.at(s.mapSampling)}, {"waterfallSampling", std::array{"nearest", "smooth", "area"}.at(s.waterfallSampling)}}}, {"settings", {
+    return {{"format", "visual-spc-player-settings"}, {"version", 3}, {"native", {{"spectrumPalette",s.spectrumPalette}, {"spectrumPreset",s.spectrumPreset}, {"spectrumFft",s.spectrumFft}, {"spectrumHop",s.spectrumHop}, {"spectrumSampling",s.spectrumSampling}, {"spectrumSeconds",s.spectrumSeconds}, {"spectrumTemporalMs",s.spectrumTemporalMs}, {"spectrumDifference",s.spectrumDifference}, {"spectrumLog",s.spectrumFrequencyScale==SpectrumFrequencyScale::Log}, {"spectrumFrequencyScale",spectrumFrequencyScaleNames.at(static_cast<size_t>(s.spectrumFrequencyScale))}, {"spectrumTemporal",s.spectrumTemporal}, {"spectrumFloor",s.spectrumFloor}, {"spectrumCeiling",s.spectrumCeiling}, {"spectrogram", s.spectrogram}, {"displayDivisor", s.displayDivisor}, {"smoothPresentation", s.smoothPresentation}, {"waterfallTemporalMs", s.waterfallTemporalMs}, {"waterfallTemporal", s.waterfallTemporal}, {"mapSampling", std::array{"nearest", "smooth", "area"}.at(s.mapSampling)}, {"waterfallSampling", std::array{"nearest", "smooth", "area"}.at(s.waterfallSampling)}}}, {"settings", {
         {"mode", modes.at(s.mode)}, {"activityUnit", s.activityBits ? "bit" : "byte"},
         {"dataUnit", s.dataBits ? "bit" : "byte"}, {"dataXor", s.xorData},
         {"activityColor", s.activityVoice ? "voice" : "access"}, {"entropyUnit", s.entropyBits ? "bit" : "byte"}, {"geometry", s.waterfall ? "waterfall" : "map"},
@@ -50,6 +50,10 @@ Settings parseSettings(const std::string& text) {
     if (document.contains("native")) {
         const auto& n = document["native"];
         const auto integer=[&](const char* key,int& field,int lo,int hi) { if(n.contains(key)) { if(!n[key].is_number_integer()) invalid(); field=n[key].get<int>(); if(field<lo || field>hi) invalid(); } };
+        s.smoothPresentation = boolean(n, "smoothPresentation", true);
+        int displayDivisor = 1;
+        integer("displayDivisor", displayDivisor, 1, 4);
+        s.displayDivisor = static_cast<unsigned>(displayDivisor);
         integer("spectrumPalette",s.spectrumPalette,0,2); integer("spectrumPreset",s.spectrumPreset,0,4); integer("spectrumFft",s.spectrumFft,1024,SPC_SPECTRUM_MAX_FFT); integer("spectrumHop",s.spectrumHop,64,2048);
         if(!spc_spectrum_valid_config(s.spectrumFft,s.spectrumHop)) invalid();
         integer("spectrumSampling",s.spectrumSampling,0,2); integer("spectrumSeconds",s.spectrumSeconds,2,10); integer("spectrumTemporalMs",s.spectrumTemporalMs,0,200);

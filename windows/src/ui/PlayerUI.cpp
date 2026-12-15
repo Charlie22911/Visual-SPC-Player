@@ -5,7 +5,10 @@
 #include "audio/AudioEngine.h"
 #include "model/Library.h"
 #include "model/Settings.h"
+#include "model/AnalysisKernels.h"
+#include <bit>
 #include "model/MapSampling.h"
+#include "model/MapPersistence.h"
 #include "audio/SpectrumWorker.h"
 #include "render/SpectrogramRenderer.h"
 #include "model/SpectrumColors.h"
@@ -74,6 +77,16 @@ struct PlayerUI::Impl {
     bool browserDirty = true, scanning = false, appliedPlaying = false;
     bool mapDirty = true, smoke = false;
     SidebarState sidebar;
+    WorkspaceMode workspace;
+    bool layoutDirty = false;
+    double nextStats = 0;
+    std::string cachedPerformance, cachedLive, cachedDetails;
+    bool focus() const { return workspace.layout == Layout::Focus; }
+    bool split() const { return workspace.split(panel); }
+    int spectrumSeconds() const { return split() ? settings.seconds : settings.spectrumSeconds; }
+    double nextMeter = 0, nextRegister = 0;
+    std::array<uint8_t, 128> meterVoices{}, tableVoices{}, registers{};
+    uint32_t inspectorGeneration = 0;
     FooterText footerText;
     unsigned displayNumerator = 60, displayDenominator = 1, appliedRateNumerator = 0, appliedRateDenominator = 0;
     float appliedVolume = -1;
@@ -90,16 +103,18 @@ struct PlayerUI::Impl {
     std::array<uint8_t, SPC_NATIVE_ACTIVITY_BYTES> mapVoiceAccess{};
     bool appliedVoiceTrace = false;
     unsigned voiceFilter = 0;
+    unsigned markedVoice = 0, markedAddress = 0;
+    float splitPlotTop = 0;
     uint64_t lastDrawnVoiceRecord = 0;
-    std::array<uint8_t, 65536> heldKinds{}, visibleKinds{};
-    std::array<uint64_t, 65536> seenAt{};
+    MapPersistence persistence;
     std::array<uint8_t, 65536> lastDiagnosticRam{};
     bool diagnosticBaseline = false;
     uint64_t changedStates = 0, changedBytes = 0, changedEchoBytes = 0, lastNative = 0;
     std::deque<nlohmann::json> diagnosticPoints;
     ClockAnchor anchor{};
-    double mediaFrame = 0, fpsAt = now100ns(), actualFps = 0, renderMilliseconds = 0;
-    unsigned frameCounter = 0;
+    double mediaFrame = 0, renderMilliseconds = 0;
+    TimingSummary timing;
+    std::string adapter;
     float headerMin=1e9f,headerMax=0;
     int panel = 0;
     std::string status;
@@ -117,6 +132,7 @@ struct PlayerUI::Impl {
                 const auto layout = nlohmann::json::parse(readText(storage / L"layout.json", 4096));
                 sidebar.open = layout.value("libraryOpen", true);
                 sidebar.pinned = layout.value("libraryPinned", false);
+                workspace.choose(static_cast<Layout>(std::clamp(layout.value("workspace", 0), 0, 2)));
             } } catch (const std::exception&) { sidebar = {}; }
             if (std::filesystem::exists(storage / L"library.json")) {
                 const auto saved = nlohmann::json::parse(readText(storage / L"library.json", 8 * 1024 * 1024));
@@ -137,6 +153,7 @@ struct PlayerUI::Impl {
     }
     void resetGraphics(D3DDevice& device) {
         graphics = &device;
+        adapter = utf8(device.adapterName) + (device.software ? " (software WARP)" : " (hardware)");
         spectrumRenderer.reset();
         mapRenderer = std::make_unique<MapRenderer>(device.device.Get(), device.context.Get());
         waterfallRenderer = std::make_unique<WaterfallRenderer>(device.device.Get(), device.context.Get());
@@ -235,11 +252,11 @@ struct PlayerUI::Impl {
         }
         if (appliedPlaying != intent.playing() && audio.setPlaying(intent.playing())) appliedPlaying = intent.playing();
         if (appliedVolume != settings.volume && audio.setVolume(settings.volume)) appliedVolume = settings.volume;
-        const unsigned numerator = settings.rate ? static_cast<unsigned>(settings.rate) : displayNumerator;
-        const unsigned denominator = settings.rate ? 1 : displayDenominator;
+        const auto cadence = pacing();
+        const auto numerator = cadence.numerator, denominator = cadence.denominator;
         if ((numerator != appliedRateNumerator || denominator != appliedRateDenominator) &&
             audio.setCaptureRate(numerator, denominator)) { appliedRateNumerator = numerator; appliedRateDenominator = denominator; }
-        const bool traceVoices = panel == 0 && settings.mode == 0 && settings.activityVoice;
+        const bool traceVoices = workspace.aramVisible(panel) && settings.mode == 0 && settings.activityVoice;
         if (traceVoices != appliedVoiceTrace && audio.setVoiceTrace(traceVoices)) appliedVoiceTrace = traceVoices;
         while (const auto* capture = audio.captures().consumer_slot()) {
             ++received; diagnose(*capture);
@@ -254,39 +271,31 @@ struct PlayerUI::Impl {
             mediaFrame = anchor.mediaFrame + std::min(elapsed, anchor.remainingDeviceFrames) * anchor.sourceStep;
             if (history.present(anchor.generation, mediaFrame)) { ++presented; mapDirty = true; updateMapAccess(); }
         }
-        if (settings.persistence && panel==0 && !settings.waterfall && settings.mode==0 && !settings.activityVoice && history.selected()) {
-            for (unsigned a = 0; a < 65536; ++a)
-                visibleKinds[a] = mediaFrame - static_cast<double>(seenAt[a]) <= settings.persistenceMilliseconds * 32 ? heldKinds[a] : 0;
-            mapDirty = true;
-        }
         while (library.popWarning(status)) {}
     }
     void updateMapAccess() {
         const auto* selected = history.selected(); if (!selected) return;
         if (selected->generation != mapGeneration) {
-            lastMapId = 0; mapGeneration = selected->generation; pendingMapVoices.fill(0); heldKinds.fill(0); seenAt.fill(0); visibleKinds.fill(0); mapAccess.reset();
+            lastMapId = 0; mapGeneration = selected->generation; pendingMapVoices.fill(0); mapAccess.reset();
             for (auto i = tracks.begin(); i != tracks.end() && i->first < mapGeneration;) i = tracks.erase(i);
         }
-        if (panel != 0 || settings.waterfall) {
+        if (!workspace.aramVisible(panel) || settings.waterfall) {
             mapAccess.drawn();
+            lastMapId = selected->id;
+            mapAccess.add(selected->access);
             if (settings.activityVoice) pendingMapVoices.fill(0);
+            return;
         }
         const auto& records = history.records();
         auto first = std::upper_bound(records.begin(), records.end(), lastMapId,
             [](uint64_t id, const auto& record) { return id < record->id; });
         for (auto i = first; i != records.end() && (*i)->id <= selected->id; ++i) {
             const auto& record = **i;
-            if (!record.continuous) { heldKinds.fill(0); seenAt.fill(0); }
+            if (!record.continuous) mapAccess.reset();
             mapAccess.add(record.access);
-            if (settings.activityVoice && panel == 0 && !settings.waterfall) {
+            if (settings.mode == 0 && settings.activityVoice) {
                 if (!record.continuous) pendingMapVoices.fill(0);
                 mergeVoiceTrace(record.voiceTrace, pendingMapVoices);
-            }
-            for (unsigned a = 0; a < 65536; ++a) {
-                const unsigned mask = 1u << (a & 7), index = a >> 3;
-                const auto kind = (record.access[index] & mask ? 1 : 0) | (record.access[8192 + index] & mask ? 2 : 0) |
-                    (record.access[16384 + index] & mask ? 4 : 0);
-                if (kind) { heldKinds[a] = static_cast<uint8_t>(kind); seenAt[a] = record.nativeFrame; }
             }
         }
         lastMapId = selected->id;
@@ -354,13 +363,15 @@ struct PlayerUI::Impl {
         SpectrumView v;
         v.width=spectrumWidth; v.height=spectrumHeight;
         v.fftSize=settings.spectrumFft; v.hopSize=settings.spectrumHop; v.sampling=settings.spectrumSampling;
-        v.seconds=settings.spectrumSeconds; v.temporalMs=settings.spectrumTemporalMs; v.palette=settings.spectrumPalette;
+        v.seconds=split() ? settings.seconds : settings.spectrumSeconds;
+        v.temporalMs=settings.spectrumTemporalMs; v.palette=settings.spectrumPalette;
         v.frequencyScale=settings.spectrumFrequencyScale; v.temporal=settings.spectrumTemporal; v.difference=settings.spectrumDifference;
         v.floorDb=settings.spectrumFloor; v.ceilingDb=settings.spectrumCeiling; return v;
     }
     void maintainGraphics(bool visible=true) {
-        spectrumEpoch=spectrumWorker.setActive(panel==3 && visible);
-        if(panel!=3 || !visible) {
+        const bool active = workspace.spectrumVisible(panel) && visible;
+        spectrumEpoch=spectrumWorker.setActive(active);
+        if(!active) {
             spectrumRenderer.reset(); spectrumStaged.fill(false);
             while(spectrumWorker.results().consumer_slot()) spectrumWorker.results().consume();
             return;
@@ -408,6 +419,7 @@ struct PlayerUI::Impl {
             K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mem),sizeof(mem));
             spectrumReport.push_back({{"seconds",(now-spectrumBegan)/10000000}, {"audibleFrame",mediaFrame},
                 {"spectrumActive",spectrumWorker.active()},{"captureEnabled",audio.spectrum().captureEnabled()},{"panel",panel},
+                {"layout",static_cast<int>(workspace.layout)},{"analysis",analysisBackendName()},
                 {"generation",anchor.generation},{"analysed",spectrumWorker.analysedRows()},{"consumedPackets",spectrumWorker.consumedPackets()},
                 {"workerDropped",spectrumWorker.droppedResults()},{"stagingDropped",spectrumStagingDrops},{"uploaded",s.uploaded},
                 {"pcmQueued",audio.spectrum().approximate_size()},{"resultQueued",spectrumWorker.results().approximate_size()},
@@ -416,6 +428,9 @@ struct PlayerUI::Impl {
                 {"newestAnalysedFrame",spectrumWorker.newestFrame()},
                 {"projected",s.projected},{"draws",s.draws},{"pending",s.pending},{"graphicsBytes",s.bytes},
                 {"privateBytes",mem.PrivateUsage},{"workingSet",mem.WorkingSetSize},{"uiDrawMs",renderMilliseconds},
+                {"cpuMs",timing.cpu},{"gpuMs",timing.gpu},{"waitMs",timing.wait},{"presentMs",timing.present},
+                {"intervalMs",timing.interval},{"p95Ms",timing.p95},{"late",timing.late},{"samples",timing.samples},
+                {"smoothPresentation",graphics->smooth()},{"captureDrops",anchor.drops},{"targetHz",timing.targetHz},
                 {"uploadSubmitMs",s.uploadMs},{"projectionSubmitMs",s.projectionMs},{"drawSubmitMs",s.drawMs},{"status",status}});
             if(spectrumReport.size()>4096) spectrumReport.pop_front(); spectrumReportAt=now;
         }
@@ -430,77 +445,91 @@ struct PlayerUI::Impl {
         FlowToolbar row;
         const float controlDpi=ImGui::GetStyle().FontScaleDpi;
         bool changed=false, custom=false;
-        row.next(160*controlDpi); ImGui::SetNextItemWidth(160*controlDpi);
-        if(ImGui::Combo("##spectrumPreset",&settings.spectrumPreset,"Balanced\0Transient detail\0Frequency detail\0Raw analysis\0Custom\0")) {
-            changed=true;
-            if(settings.spectrumPreset<4) {
-                settings.spectrumFft=settings.spectrumPreset==1?1024:settings.spectrumPreset==2?4096:2048;
-                settings.spectrumHop=settings.spectrumPreset==1?64:256;
-                settings.spectrumSampling=settings.spectrumPreset==3?0:1;
-                settings.spectrumTemporal=false;
-                settings.spectrumTemporalMs=25;
+        if (!focus()) {
+            row.next(160*controlDpi); ImGui::SetNextItemWidth(160*controlDpi);
+            if(ImGui::Combo("##spectrumPreset",&settings.spectrumPreset,"Balanced\0Transient detail\0Frequency detail\0Raw analysis\0Custom\0")) {
+                changed=true;
+                if(settings.spectrumPreset<4) {
+                    settings.spectrumFft=settings.spectrumPreset==1?1024:settings.spectrumPreset==2?4096:2048;
+                    settings.spectrumHop=settings.spectrumPreset==1?64:256;
+                    settings.spectrumSampling=settings.spectrumPreset==3?0:1;
+                    settings.spectrumTemporal=false;
+                    settings.spectrumTemporalMs=25;
+                }
+            }
+            row.next(145*controlDpi); ImGui::SetNextItemWidth(145*controlDpi);
+            int scale=static_cast<int>(settings.spectrumFrequencyScale);
+            if(ImGui::Combo("##spectrumFrequencyScale",&scale,"Linear frequency\0Mel frequency\0Log frequency\0")) {
+                settings.spectrumFrequencyScale=static_cast<SpectrumFrequencyScale>(scale);
+                changed=true;
+            }
+            row.next(70*controlDpi); ImGui::SetNextItemWidth(70*controlDpi);
+            const char* durations[]={"2 s","5 s","10 s"}; int duration=spectrumSeconds()==2?0:spectrumSeconds()==5?1:2;
+            if(ImGui::Combo("##spectrumSeconds",&duration,durations,3)) { settings.spectrumSeconds=duration==0?2:duration==1?5:10; if (split()) settings.seconds=settings.spectrumSeconds; changed=true; }
+            row.next(FlowToolbar::buttonWidth("View"));
+            if (ImGui::Button("View##Spectrum")) ImGui::OpenPopup("Spectrum options");
+            ImGui::SetNextWindowSize({std::min(350.f*controlDpi, ImGui::GetIO().DisplaySize.x),0});
+            if (ImGui::BeginPopup("Spectrum options")) {
+                changed |= ImGui::Checkbox("Stereo difference",&settings.spectrumDifference);
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Brightness shows the strength of (Left - Right) / 2, including phase differences.");
+                FlowToolbar details;
+                ImGui::TextDisabled("Color and sampling");
+                details.next(125*controlDpi); ImGui::SetNextItemWidth(125*controlDpi);
+                ImGui::BeginDisabled(settings.spectrumDifference);
+                changed |= ImGui::Combo("##spectrumPalette",&settings.spectrumPalette,"Green\0Heat\0Grayscale\0");
+                ImGui::EndDisabled();
+                if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(settings.spectrumDifference ? "Stereo difference uses grayscale brightness." : "Spectrogram colour: quiet levels are dark, strong levels are bright. Independent of the ARAM palette.");
+                details.next(110*controlDpi);
+                {
+                    const auto at=ImGui::GetCursorScreenPos(); const float height=ImGui::GetFrameHeight();
+                    ImGui::Dummy(ImVec2(110*controlDpi,height));
+                    auto* colors=ImGui::GetWindowDrawList();
+                    for(unsigned i=0;i<110;++i) colors->AddRectFilled(ImVec2(at.x+i*controlDpi,at.y+height*0.25f),ImVec2(at.x+(i+1)*controlDpi,at.y+height*0.75f),spectrumColor(i*255/109,settings.spectrumDifference?2:settings.spectrumPalette));
+                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: %.0f dBFS floor; right: %.0f dBFS top",settings.spectrumFloor,settings.spectrumCeiling);
+                }
+                details.next(120*controlDpi); ImGui::SetNextItemWidth(120*controlDpi);
+                custom |= ImGui::Combo("##spectrumSampling",&settings.spectrumSampling,"Nearest\0Smooth\0Area\0");
+                ImGui::SeparatorText("Analysis");
+                details.next(125*controlDpi); ImGui::SetNextItemWidth(125*controlDpi);
+                const char* fftLabels[]={"FFT 1024","FFT 2048","FFT 4096","FFT 8192","FFT 16384"};
+                int fft=0;
+                while((1024<<fft)<settings.spectrumFft) ++fft;
+                if(ImGui::Combo("##fftSize",&fft,fftLabels,IM_ARRAYSIZE(fftLabels))) {
+                    settings.spectrumFft=1024<<fft;
+                    const int minimumHop=settings.spectrumFft==SPC_SPECTRUM_MAX_FFT?128:64;
+                    settings.spectrumHop=std::clamp(settings.spectrumHop,minimumHop,settings.spectrumFft);
+                    custom=true;
+                }
+                details.next(110*controlDpi); ImGui::SetNextItemWidth(110*controlDpi);
+                const auto hopLabel="Hop "+std::to_string(settings.spectrumHop);
+                if(ImGui::BeginCombo("##analysisHop",hopLabel.c_str())) {
+                    for(int hop=64;hop<=2048;hop*=2) {
+                        if(!spc_spectrum_valid_config(settings.spectrumFft,hop)) continue;
+                        const auto label="Hop "+std::to_string(hop);
+                        const bool selected=hop==settings.spectrumHop;
+                        if(ImGui::Selectable(label.c_str(),selected)) { settings.spectrumHop=hop; custom=true; }
+                        if(selected) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Samples between analyses: smaller values give more closely spaced time rows at higher processing cost.");
+                details.next(FlowToolbar::toggleWidth("Temporal smoothing")); if(ImGui::Checkbox("Temporal smoothing",&settings.spectrumTemporal)) { custom=true; if(settings.spectrumTemporal && !settings.spectrumTemporalMs) settings.spectrumTemporalMs=25; }
+                if(settings.spectrumTemporal) { details.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi); custom |= ImGui::SliderInt("##spectrumTemporalMs",&settings.spectrumTemporalMs,1,200,"%d ms"); }
+                ImGui::SeparatorText("Dynamic range");
+                details.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi);
+                changed |= ImGui::SliderFloat("##floor",&settings.spectrumFloor,-120,-30,"Floor %.0f dBFS");
+                details.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi);
+                changed |= ImGui::SliderFloat("##ceiling",&settings.spectrumCeiling,-30,0,"Top %.0f dBFS");
+                ImGui::EndPopup();
             }
         }
-        row.next(FlowToolbar::toggleWidth("Stereo difference")); changed |= ImGui::Checkbox("Stereo difference",&settings.spectrumDifference);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Brightness = strength of (Left - Right) / 2. Identical channels are black; phase differences are included. Uses the dBFS floor/top controls.");
-        row.next(125*controlDpi); ImGui::SetNextItemWidth(125*controlDpi);
-        ImGui::BeginDisabled(settings.spectrumDifference);
-        changed |= ImGui::Combo("##spectrumPalette",&settings.spectrumPalette,"Green\0Heat\0Grayscale\0");
-        ImGui::EndDisabled();
-        if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(settings.spectrumDifference ? "Stereo difference uses grayscale brightness." : "Spectrogram colour: quiet levels are dark, strong levels are bright. Independent of the ARAM palette.");
-        row.next(110*controlDpi);
-        {
-            const auto at=ImGui::GetCursorScreenPos(); const float height=ImGui::GetFrameHeight();
-            ImGui::Dummy(ImVec2(110*controlDpi,height));
-            auto* colors=ImGui::GetWindowDrawList();
-            for(unsigned i=0;i<110;++i) colors->AddRectFilled(ImVec2(at.x+i*controlDpi,at.y+height*0.25f),ImVec2(at.x+(i+1)*controlDpi,at.y+height*0.75f),spectrumColor(i*255/109,settings.spectrumDifference?2:settings.spectrumPalette));
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Left: %.0f dBFS floor; right: %.0f dBFS top",settings.spectrumFloor,settings.spectrumCeiling);
-        }
-        row.next(120*controlDpi); ImGui::SetNextItemWidth(120*controlDpi);
-        custom |= ImGui::Combo("##spectrumSampling",&settings.spectrumSampling,"Nearest\0Smooth\0Area\0");
-        row.next(145*controlDpi); ImGui::SetNextItemWidth(145*controlDpi);
-        int scale=static_cast<int>(settings.spectrumFrequencyScale);
-        if(ImGui::Combo("##spectrumFrequencyScale",&scale,"Linear frequency\0Mel frequency\0Log frequency\0")) {
-            settings.spectrumFrequencyScale=static_cast<SpectrumFrequencyScale>(scale);
-            changed=true;
-        }
-        row.next(100*controlDpi); ImGui::SetNextItemWidth(100*controlDpi);
-        const char* fftLabels[]={"FFT 1024","FFT 2048","FFT 4096","FFT 8192","FFT 16384"};
-        int fft=0;
-        while((1024<<fft)<settings.spectrumFft) ++fft;
-        if(ImGui::Combo("##fftSize",&fft,fftLabels,IM_ARRAYSIZE(fftLabels))) {
-            settings.spectrumFft=1024<<fft;
-            const int minimumHop=settings.spectrumFft==SPC_SPECTRUM_MAX_FFT?128:64;
-            settings.spectrumHop=std::clamp(settings.spectrumHop,minimumHop,settings.spectrumFft);
-            custom=true;
-        }
-        row.next(110*controlDpi); ImGui::SetNextItemWidth(110*controlDpi);
-        const auto hopLabel="Hop "+std::to_string(settings.spectrumHop);
-        if(ImGui::BeginCombo("##analysisHop",hopLabel.c_str())) {
-            for(int hop=64;hop<=2048;hop*=2) {
-                if(!spc_spectrum_valid_config(settings.spectrumFft,hop)) continue;
-                const auto label="Hop "+std::to_string(hop);
-                const bool selected=hop==settings.spectrumHop;
-                if(ImGui::Selectable(label.c_str(),selected)) { settings.spectrumHop=hop; custom=true; }
-                if(selected) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Samples between analyses: smaller values give more closely spaced time rows at higher processing cost.");
-        row.next(FlowToolbar::toggleWidth("Temporal smoothing")); if(ImGui::Checkbox("Temporal smoothing",&settings.spectrumTemporal)) { custom=true; if(settings.spectrumTemporal && !settings.spectrumTemporalMs) settings.spectrumTemporalMs=25; }
-        if(settings.spectrumTemporal) { row.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi); custom |= ImGui::SliderInt("##spectrumTemporalMs",&settings.spectrumTemporalMs,1,200,"%d ms"); }
-        row.next(90*controlDpi); ImGui::SetNextItemWidth(90*controlDpi);
-        const char* durations[]={"2 s","5 s","10 s"}; int duration=settings.spectrumSeconds==2?0:settings.spectrumSeconds==5?1:2;
-        if(ImGui::Combo("##spectrumSeconds",&duration,durations,3)) { settings.spectrumSeconds=duration==0?2:duration==1?5:10; changed=true; }
-        row.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi);
-        changed |= ImGui::SliderFloat("##floor",&settings.spectrumFloor,-120,-30,"Floor %.0f dBFS");
-        row.next(130*controlDpi); ImGui::SetNextItemWidth(130*controlDpi);
-        changed |= ImGui::SliderFloat("##ceiling",&settings.spectrumCeiling,-30,0,"Top %.0f dBFS");
         if(custom) { settings.spectrumPreset=4; changed=true; }
         if(changed) saveSettings();
         // The tab may have been selected during this frame, after main-loop
         // maintenance ran for the previously active tab.
         if(!spectrumRenderer) maintainGraphics();
+        if (splitPlotTop > ImGui::GetCursorScreenPos().y)
+            ImGui::SetCursorScreenPos({ImGui::GetCursorScreenPos().x, splitPlotTop});
         const auto origin=ImGui::GetCursorScreenPos(), available=ImGui::GetContentRegionAvail();
         const float dpi=ImGui::GetStyle().FontScaleDpi;
         const auto fb=ImGui::GetIO().DisplayFramebufferScale;
@@ -521,84 +550,103 @@ struct PlayerUI::Impl {
         for(unsigned tick=0;tick<=4;++tick) {
             char label[48]; std::snprintf(label,sizeof(label),"%.0f Hz",frequency(tick/4.0));
             draw->AddText(ImVec2(graph.x+(size.x-65*dpi)*tick/4,origin.y),IM_COL32(190,210,220,255),label);
-            std::snprintf(label,sizeof(label),"-%.1fs",settings.spectrumSeconds*tick/4.0);
+            std::snprintf(label,sizeof(label),"-%.1fs",spectrumSeconds()*tick/4.0);
             draw->AddText(ImVec2(origin.x,graph.y+(size.y-ImGui::GetTextLineHeight())*tick/4),IM_COL32(190,210,220,255),label);
         }
-        if(ImGui::IsItemHovered()) {
+        const bool inspecting = ImGui::IsItemHovered();
+        if(inspecting) {
             const auto mouse=ImGui::GetIO().MousePos;
+            if (mouse.x >= graph.x && mouse.y >= graph.y) {
+                draw->AddLine({mouse.x,graph.y},{mouse.x,graph.y+size.y},IM_COL32(220,240,255,110));
+                draw->AddLine({graph.x,mouse.y},{graph.x+size.x,mouse.y},IM_COL32(220,240,255,110));
+            }
             const double f=frequency(std::clamp((mouse.x-graph.x)/size.x,0.0f,1.0f));
-            ImGui::SetTooltip("%.1f Hz; %.3f s ago\n%s; Hann %d, hop %d; 32 kHz, pre-volume",f,std::clamp((mouse.y-graph.y)/size.y,0.0f,1.0f)*settings.spectrumSeconds,settings.spectrumDifference?"Stereo difference (L-R)/2":"Stereo power",settings.spectrumFft,settings.spectrumHop);
+            ImGui::SetTooltip("%.1f Hz; %.3f s ago\n%s; Hann %d, hop %d; 32 kHz, pre-volume",f,std::clamp((mouse.y-graph.y)/size.y,0.0f,1.0f)*spectrumSeconds(),settings.spectrumDifference?"Stereo difference (L-R)/2":"Stereo power",settings.spectrumFft,settings.spectrumHop);
         }
+        if (split() && !inspecting) return;
         footerText.legend=settings.spectrumDifference?"Brightness: (L-R)/2 power; identical channels black; includes phase differences":"Power before playback volume; 0 dBFS = full-scale sine";
         footerText.inspection="Spectrogram: stereo audio power / dBFS; frequency left to right, newest audio at top";
     }
     void memoryPanel() {
         bool changed = false;
-        FlowToolbar controls;
-        controls.next(FlowToolbar::toggleWidth("Map"));
-        if (ImGui::RadioButton("Map", !settings.waterfall)) { settings.waterfall = false; changed = true; }
-        controls.next(FlowToolbar::toggleWidth("Waterfall"));
-        if (ImGui::RadioButton("Waterfall", settings.waterfall)) { settings.waterfall = true; changed = true; }
-        controls.next(120 * ImGui::GetStyle().FontScaleDpi); ImGui::SetNextItemWidth(120 * ImGui::GetStyle().FontScaleDpi);
-        changed |= ImGui::Combo("##measurement", &settings.mode, "Activity\0Data\0Change density\0");
-        if (settings.mode != 2) {
-            controls.next(FlowToolbar::toggleWidth("Byte")); bool& bits = settings.selectedBits();
-            if (ImGui::RadioButton("Byte", !bits)) { bits = false; changed = true; }
-            controls.next(FlowToolbar::toggleWidth("Bit"));
-            if (ImGui::RadioButton("Bit", bits)) { bits = true; changed = true; }
-        }
-        if (settings.mode == 0) {
-            controls.next(130 * ImGui::GetStyle().FontScaleDpi);
-            ImGui::SetNextItemWidth(130 * ImGui::GetStyle().FontScaleDpi);
-            int color = settings.activityVoice ? 1 : 0;
-            if (ImGui::Combo("##activityColor", &color, "Access type\0DSP voice\0")) {
-                settings.activityVoice = color == 1;
-                voiceFilter = 0;
-                changed = true;
+        if (!focus()) {
+            FlowToolbar controls;
+            controls.next(FlowToolbar::buttonWidth("Map"));
+            if (segmentButton("Map", !settings.waterfall)) { settings.waterfall = false; changed = true; }
+            controls.next(FlowToolbar::buttonWidth("Waterfall"));
+            if (segmentButton("Waterfall", settings.waterfall)) { settings.waterfall = true; changed = true; }
+            controls.next(152 * ImGui::GetStyle().FontScaleDpi); ImGui::SetNextItemWidth(152 * ImGui::GetStyle().FontScaleDpi);
+            changed |= ImGui::Combo("##measurement", &settings.mode, "Activity\0Data\0Change density\0");
+            if (settings.mode == 0) {
+                controls.next(130 * ImGui::GetStyle().FontScaleDpi);
+                ImGui::SetNextItemWidth(130 * ImGui::GetStyle().FontScaleDpi);
+                int color = settings.activityVoice ? 1 : 0;
+                if (ImGui::Combo("##activityColor", &color, "Access type\0DSP voice\0")) {
+                    settings.activityVoice = color == 1;
+                    changed = true;
+                }
+            }
+            controls.next(FlowToolbar::buttonWidth("-"));
+            if (ImGui::Button("-")) { if (settings.waterfall) zoomWaterfall(2); else { mapScale = clampMapScale(mapScale * 0.5f); mapFit = false; } }
+            controls.next(FlowToolbar::buttonWidth("Fit"));
+            if (ImGui::Button("Fit")) { if (settings.waterfall) { waterfallStart = 0; waterfallSpan = 65536; waterfallFit = true; } else mapFit = true; }
+            controls.next(FlowToolbar::buttonWidth("1:1"));
+            if (ImGui::Button("1:1")) { if (settings.waterfall) { waterfallSpan = std::max(1u, lastColumns); waterfallStart = std::min(waterfallStart, 65536 - waterfallSpan); waterfallFit = false; } else { mapScale = 1 / (ImGui::GetStyle().FontScaleDpi * ImGui::GetIO().DisplayFramebufferScale.x); mapFit = false; } }
+            controls.next(FlowToolbar::buttonWidth("+"));
+            if (ImGui::Button("+")) { if (settings.waterfall) zoomWaterfall(0.5); else { mapScale = clampMapScale(mapScale * 2); mapFit = false; } }
+            if (settings.waterfall) {
+                controls.next(65 * ImGui::GetStyle().FontScaleDpi);
+                ImGui::SetNextItemWidth(65 * ImGui::GetStyle().FontScaleDpi); int duration = settings.seconds == 2 ? 0 : settings.seconds == 5 ? 1 : 2;
+                if (ImGui::Combo("##duration", &duration, "2 s\0" "5 s\0" "10 s\0")) { settings.seconds = duration == 0 ? 2 : duration == 1 ? 5 : 10; if (split()) settings.spectrumSeconds = settings.seconds; changed = true; }
+            }
+            controls.next(FlowToolbar::buttonWidth("View"));
+            if (ImGui::Button("View##ARAM")) ImGui::OpenPopup("ARAM options");
+            ImGui::SetNextWindowSize({std::min(324.f * ImGui::GetStyle().FontScaleDpi, ImGui::GetIO().DisplaySize.x),0});
+            if (ImGui::BeginPopup("ARAM options")) {
+                ImGui::TextDisabled("Display and sampling");
+                FlowToolbar details;
+                if (settings.mode != 2) {
+                    details.next(FlowToolbar::buttonWidth("Byte")); bool& bits = settings.selectedBits();
+                    if (segmentButton("Byte", !bits)) { bits = false; changed = true; }
+                    details.next(FlowToolbar::buttonWidth("Bit"));
+                    if (segmentButton("Bit", bits)) { bits = true; changed = true; }
+                }
+                if (settings.mode == 1) { details.next(FlowToolbar::toggleWidth("XOR")); changed |= ImGui::Checkbox("XOR", &settings.xorData); }
+                if (settings.mode == 0) { details.next(FlowToolbar::toggleWidth("Show data underneath")); changed |= ImGui::Checkbox("Show data underneath", &settings.underlay); }
+                {
+                    details.next(130 * ImGui::GetStyle().FontScaleDpi);
+                    ImGui::SetNextItemWidth(130 * ImGui::GetStyle().FontScaleDpi);
+                    int& samplingChoice = settings.waterfall ? settings.waterfallSampling : settings.mapSampling;
+                    changed |= ImGui::Combo("##sampling", &samplingChoice, "Nearest\0Smooth\0Area\0");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sampling: Nearest selects cells; Smooth blends colors; Area summarizes covered cells and preserves activity.");
+                }
+                if(settings.waterfall) {
+                    details.next(FlowToolbar::toggleWidth("Temporal smoothing"));
+                    ImGui::BeginDisabled(settings.mode==0 && !settings.underlay);
+                    changed |= ImGui::Checkbox("Temporal smoothing", &settings.waterfallTemporal);
+                    ImGui::EndDisabled();
+                    if(ImGui::IsItemHovered()) ImGui::SetTooltip("Time-based numeric low-pass for Data, Change density and the data underlay. Activity markers retain their original timing.");
+                    if(settings.waterfallTemporal) { details.next(150*ImGui::GetStyle().FontScaleDpi); ImGui::SetNextItemWidth(150*ImGui::GetStyle().FontScaleDpi); changed |= ImGui::SliderInt("##temporalDuration",&settings.waterfallTemporalMs,10,200,"%d ms"); }
+                }
+                if (settings.mode == 0 && settings.activityVoice && !workspace.inspect(panel)) {
+                    const auto label = voiceFilter ? "V" + std::to_string(std::countr_zero(voiceFilter)+1) : std::string("All voices");
+                    details.next(108 * ImGui::GetStyle().FontScaleDpi);
+                    ImGui::SetNextItemWidth(108 * ImGui::GetStyle().FontScaleDpi);
+                    if (ImGui::BeginCombo("##voiceFilter", label.c_str())) {
+                        if (ImGui::Selectable("All voices", !voiceFilter)) voiceFilter = 0;
+                        for (unsigned v=0;v<8;++v) {
+                            ImGui::PushStyleColor(ImGuiCol_Text, voiceColors[v]);
+                            if (ImGui::Selectable(("Voice " + std::to_string(v+1)).c_str(), voiceFilter == (1u << v))) voiceFilter = 1u << v;
+                            ImGui::PopStyleColor();
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+                ImGui::EndPopup();
             }
         }
-        if (settings.mode == 0 && settings.activityVoice) for (unsigned voice = 0; voice < 8; ++voice) {
-            const unsigned mask = 1u << voice;
-            const auto label = "V" + std::to_string(voice + 1);
-            controls.next(FlowToolbar::buttonWidth(label.c_str()));
-            if (voiceFilter == mask) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(voiceColors[voice]));
-            const bool select = ImGui::Button(label.c_str());
-            ImGui::PopStyleColor(voiceFilter == mask ? 2 : 1);
-            if (select) voiceFilter = voiceFilter == mask ? 0 : mask;
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Isolate DSP voice %u", voice + 1);
-        }
-        controls.next(FlowToolbar::buttonWidth("-"));
-        if (ImGui::Button("-")) { if (settings.waterfall) zoomWaterfall(2); else { mapScale = clampMapScale(mapScale * 0.5f); mapFit = false; } }
-        controls.next(FlowToolbar::buttonWidth("Fit"));
-        if (ImGui::Button("Fit")) { if (settings.waterfall) { waterfallStart = 0; waterfallSpan = 65536; waterfallFit = true; } else mapFit = true; }
-        controls.next(FlowToolbar::buttonWidth("1:1"));
-        if (ImGui::Button("1:1")) { if (settings.waterfall) { waterfallSpan = std::max(1u, lastColumns); waterfallStart = std::min(waterfallStart, 65536 - waterfallSpan); waterfallFit = false; } else { mapScale = 1 / (ImGui::GetStyle().FontScaleDpi * ImGui::GetIO().DisplayFramebufferScale.x); mapFit = false; } }
-        controls.next(FlowToolbar::buttonWidth("+"));
-        if (ImGui::Button("+")) { if (settings.waterfall) zoomWaterfall(0.5); else { mapScale = clampMapScale(mapScale * 2); mapFit = false; } }
-        if (settings.waterfall) {
-            controls.next(65 * ImGui::GetStyle().FontScaleDpi);
-            ImGui::SetNextItemWidth(65 * ImGui::GetStyle().FontScaleDpi); int duration = settings.seconds == 2 ? 0 : settings.seconds == 5 ? 1 : 2;
-            if (ImGui::Combo("##duration", &duration, "2 s\0" "5 s\0" "10 s\0")) { settings.seconds = duration == 0 ? 2 : duration == 1 ? 5 : 10; changed = true; }
-        }
-        if (settings.mode == 1) { controls.next(FlowToolbar::toggleWidth("XOR")); changed |= ImGui::Checkbox("XOR", &settings.xorData); }
-        if (settings.mode == 0) { controls.next(FlowToolbar::toggleWidth("Show data underneath")); changed |= ImGui::Checkbox("Show data underneath", &settings.underlay); }
-        {
-            controls.next(130 * ImGui::GetStyle().FontScaleDpi);
-            ImGui::SetNextItemWidth(130 * ImGui::GetStyle().FontScaleDpi);
-            int& samplingChoice = settings.waterfall ? settings.waterfallSampling : settings.mapSampling;
-            changed |= ImGui::Combo("##sampling", &samplingChoice, "Nearest\0Smooth\0Area\0");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sampling: Nearest selects cells; Smooth blends colors; Area summarizes covered cells and preserves activity.");
-        }
-        if(settings.waterfall) {
-            controls.next(FlowToolbar::toggleWidth("Temporal smoothing"));
-            ImGui::BeginDisabled(settings.mode==0 && !settings.underlay);
-            changed |= ImGui::Checkbox("Temporal smoothing", &settings.waterfallTemporal);
-            ImGui::EndDisabled();
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Time-based numeric low-pass for Data, Change density and the data underlay. Activity markers retain their original timing.");
-            if(settings.waterfallTemporal) { controls.next(150*ImGui::GetStyle().FontScaleDpi); ImGui::SetNextItemWidth(150*ImGui::GetStyle().FontScaleDpi); changed |= ImGui::SliderInt("##temporalDuration",&settings.waterfallTemporalMs,10,200,"%d ms"); }
-        }
         if (changed) { saveSettings(); mapDirty = true; }
+        if (split()) splitPlotTop = ImGui::GetCursorScreenPos().y;
         const auto available = ImGui::GetContentRegionAvail();
         const ImVec2 plotSize(std::max(1.0f, available.x), std::max(1.0f, available.y));
         const auto origin = ImGui::GetCursorScreenPos();
@@ -606,12 +654,19 @@ struct PlayerUI::Impl {
         const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
         const auto* selected = history.selected();
         auto* draw = ImGui::GetWindowDrawList();
-        draw->AddRectFilled(origin, ImVec2(origin.x + plotSize.x, origin.y + plotSize.y), IM_COL32(2, 5, 12, 255));
-        if (!selected) { draw->AddText(ImVec2(origin.x + 20, origin.y + 20), IM_COL32(140, 165, 185, 255), "Open an SPC file to view ARAM."); return; }
+        // Only the uncovered margins need a background. The image is opaque.
+        const ImVec2 end(origin.x + plotSize.x, origin.y + plotSize.y);
+        constexpr auto plotColor = IM_COL32(2, 5, 12, 255);
+        if (!selected) {
+            draw->AddRectFilled(origin, end, plotColor);
+            draw->AddText(ImVec2(origin.x + 20, origin.y + 20), IM_COL32(140, 165, 185, 255), "Open an SPC file to view ARAM.");
+            return;
+        }
         ViewConfig view{settings.mode == 2 ? Measurement::Density : static_cast<Measurement>(settings.mode),
             settings.mode != 2 && settings.bits(), settings.mode == 1 && settings.xorData,
             settings.mode == 0 && settings.underlay, 0, 65536, 256, settings.mode == 0 && settings.activityVoice, voiceFilter};
-        const bool mapPersistence = settings.persistence && !view.voiceActivity && view.measurement != Measurement::Density;
+        const auto inputs = mapInputs(view, settings.persistence);
+        const bool mapPersistence = inputs.persistence;
         draw->PushClipRect(origin, ImVec2(origin.x + plotSize.x, origin.y + plotSize.y), true);
         PlotClip clipping{draw};
         draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest, nullptr);
@@ -632,6 +687,8 @@ struct PlayerUI::Impl {
                 mapCenterY -= ImGui::GetIO().MouseDelta.y / (height * mapScale * dpi); mapFit = false;
             }
             mapCenterX = std::clamp(mapCenterX, 0.0f, 1.0f); mapCenterY = std::clamp(mapCenterY, 0.0f, 1.0f);
+            if (mapPersistence && persistence.update(history, mediaFrame, settings.persistenceMilliseconds))
+                mapDirty = true;
             if (mapDirty) {
                 if (view.voiceActivity) {
                     if (lastDrawnVoiceRecord != selected->id) {
@@ -643,8 +700,8 @@ struct PlayerUI::Impl {
                     }
                 }
                 mapRenderer->upload(*selected, history.previous(*selected),
-                    view.voiceActivity ? mapVoiceAccess : mapAccess.bytes(), visibleKinds, {},
-                    view.voiceActivity ? &mapVoices : nullptr);
+                    view.voiceActivity ? mapVoiceAccess : mapAccess.bytes(), persistence.visible, {},
+                    view.voiceActivity ? &mapVoices : nullptr, inputs);
                 mapDirty = false;
             }
 
@@ -664,11 +721,28 @@ struct PlayerUI::Impl {
                 draw->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(mapRenderer->texture())), targetOrigin,
                     ImVec2(targetOrigin.x + targetWidth / fb.x, targetOrigin.y + targetHeight / fb.y));
             } else {
+                const float left = std::clamp(top.x, origin.x, end.x);
+                const float right = std::clamp(top.x + width * cell, left, end.x);
+                const float upper = std::clamp(top.y, origin.y, end.y);
+                const float lower = std::clamp(top.y + height * cell, upper, end.y);
+                if (left > origin.x) draw->AddRectFilled(origin, {left, end.y}, plotColor);
+                if (right < end.x) draw->AddRectFilled({right, origin.y}, end, plotColor);
+                if (upper > origin.y) draw->AddRectFilled({left, origin.y}, {right, upper}, plotColor);
+                if (lower < end.y) draw->AddRectFilled({left, lower}, {right, end.y}, plotColor);
                 mapRenderer->draw(view, settings.palette, mapPersistence);
                 if (settings.mapSampling == 1) draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerLinear, nullptr);
                 draw->AddImage(ImTextureRef(reinterpret_cast<ImTextureID>(mapRenderer->texture())), top,
                     ImVec2(top.x + width * cell, top.y + height * cell));
                 draw->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerNearest, nullptr);
+            }
+            if (markedVoice && markedVoice == voiceFilter) {
+                const float cw = cell * (view.bits ? 4 : 1), ch = cell * (view.bits ? 2 : 1);
+                const float x = top.x + (markedAddress & 255) * cw, y = top.y + (markedAddress >> 8) * ch;
+                draw->AddRect({x-2*dpi,y-2*dpi},{x+cw+2*dpi,y+ch+2*dpi},IM_COL32(255,255,255,255),0,0,2*dpi);
+                char label[24]; std::snprintf(label,sizeof(label),"BRR $%04X",markedAddress);
+                const auto extent = ImGui::CalcTextSize(label);
+                draw->AddRectFilled({x-3*dpi,y-extent.y-10*dpi},{x+extent.x+4*dpi,y-5*dpi},plotColor);
+                draw->AddText({x,y-extent.y-8*dpi},voiceColors[std::countr_zero(markedVoice)],label);
             }
             const auto x = static_cast<int>((mouse.x - top.x) / cell), y = static_cast<int>((mouse.y - top.y) / cell);
             if (hovered && mouse.x >= top.x && mouse.y >= top.y && x >= 0 && y >= 0 && x < static_cast<int>(width) && y < static_cast<int>(height)) {
@@ -705,7 +779,7 @@ struct PlayerUI::Impl {
                     const double px = std::floor(mouse.x * fb.x) / fb.x, py = std::floor(mouse.y * fb.y) / fb.y;
                     const auto summary = summarizeMap(*selected, history.previous(*selected), mapAccess.bytes(), {},
                         view.bits, view.changesOnly, false,
-                        (px-top.x)/cell, (py-top.y)/cell, (px+1/fb.x-top.x)/cell, (py+1/fb.y-top.y)/cell, &visibleKinds,
+                        (px-top.x)/cell, (py-top.y)/cell, (px+1/fb.x-top.x)/cell, (py+1/fb.y-top.y)/cell, &persistence.visible,
                         view.measurement == Measurement::Density);
                     ImGui::BeginTooltip();
                     ImGui::TextUnformatted(buffer);
@@ -714,8 +788,8 @@ struct PlayerUI::Impl {
                     else if (view.measurement != Measurement::Density && (!view.changesOnly || history.previous(*selected)))
                         ImGui::Text("Pixel summary: %u %s cells; mean %.5f%s", summary.cells, view.bits ? "bit" : "byte", summary.mean, view.bits ? " fraction" : " byte value");
                     ImGui::Text("%u distinct bytes", summary.bytes);
-                    if (settings.persistence && ((settings.mode == 0 && !view.underlay) || (settings.mode == 1 && !view.changesOnly))) ImGui::Text("Held activity flags: %u", summary.held);
-                    const unsigned shownKinds = settings.mode == 0 && settings.persistence && !view.underlay ? summary.held : summary.kinds;
+                    if (mapPersistence) ImGui::Text("Held activity flags: %u", summary.held);
+                    const unsigned shownKinds = settings.mode == 0 && mapPersistence ? summary.held : summary.kinds;
                     ImGui::Text("Any activity across cells: R:%u W:%u X:%u", shownKinds&1, (shownKinds>>1)&1, (shownKinds>>2)&1);
                     if (view.changesOnly) ImGui::TextUnformatted(history.previous(*selected) ? (summary.changed ? "Changes present" : "No changes") : "XOR baseline unavailable");
                     ImGui::EndTooltip();
@@ -728,6 +802,8 @@ struct PlayerUI::Impl {
             const unsigned lanes = view.bits ? 8 : 1;
             const float dpi = ImGui::GetStyle().FontScaleDpi;
             const ImVec2 graphOrigin(origin.x + 46 * dpi, origin.y + 22 * dpi);
+            draw->AddRectFilled(origin, {end.x, graphOrigin.y}, plotColor);
+            draw->AddRectFilled({origin.x, graphOrigin.y}, {graphOrigin.x, end.y}, plotColor);
             const ImVec2 graphSize(std::max(1.0f, plotSize.x - 46 * dpi), std::max(1.0f, plotSize.y - 22 * dpi));
             const auto mouse = ImGui::GetIO().MousePos;
             const bool graphHovered = hovered && mouse.x >= graphOrigin.x && mouse.y >= graphOrigin.y;
@@ -793,22 +869,79 @@ struct PlayerUI::Impl {
         clipping.end();
         if (!inspection.empty()) footerText.inspection = std::move(inspection);
     }
-    double targetRate() const noexcept { return settings.rate ? settings.rate : static_cast<double>(displayNumerator) / displayDenominator; }
-    void voicePanel() {
+    FramePacing pacing() const noexcept {
+        return framePacing(displayNumerator, displayDenominator, static_cast<unsigned>(settings.rate), settings.displayDivisor);
+    }
+    double targetRate() const noexcept { return pacing().rate(); }
+    void refreshInstruments() {
         const auto* snapshot = history.selected();
-        if (!snapshot) { ImGui::TextUnformatted("Open an SPC file."); return; }
-        drawVoiceTable(std::span<const uint8_t, 128>(snapshot->state.data() + 160, 128));
+        if (!snapshot) return;
+        const auto now = ImGui::GetTime();
+        if (inspectorGeneration != snapshot->generation) {
+            inspectorGeneration = snapshot->generation;
+            markedVoice = 0;
+            nextMeter = nextRegister = 0;
+        }
+        if (markedVoice != voiceFilter) markedVoice = 0;
+        if (workspace.inspect(panel) && now >= nextMeter) {
+            std::copy_n(snapshot->state.data()+160,128,meterVoices.begin());
+            nextMeter = now + 1.0/60;
+        }
+        if ((panel == 1 || panel == 2) && now >= nextRegister) {
+            std::copy_n(snapshot->state.data()+160,128,tableVoices.begin());
+            std::copy_n(snapshot->state.data()+32,128,registers.begin());
+            nextRegister = now + .1;
+        }
+    }
+    void selectPanel(int next) {
+        panel = next;
+        if (settings.spectrogram != (panel == 3)) { settings.spectrogram = panel == 3; saveSettings(); }
+    }
+    void inspector() {
+        if (!history.selected()) { ImGui::TextDisabled("DSP VOICES"); ImGui::TextWrapped("Open an SPC file to inspect its voices."); return; }
+        const auto action = drawVoiceInspector(meterVoices, voiceFilter);
+        if (voiceFilter && (panel != 0 || !settings.activityVoice || settings.mode != 0) && ImGui::Button("Trace in ARAM", {-1,0})) {
+            selectPanel(0); settings.mode = 0; settings.activityVoice = true; saveSettings();
+        }
+        if (action == VoiceAction::Registers) selectPanel(2);
+        if (action == VoiceAction::Table) selectPanel(1);
+        if (action == VoiceAction::Locate && voiceFilter) {
+            const unsigned address = u16(meterVoices.data() + std::countr_zero(voiceFilter)*16 + 6);
+            selectPanel(0);
+            markedVoice = voiceFilter; markedAddress = address;
+            settings.waterfall = false;
+            mapFit = false; mapScale = settings.bits() ? 2.f : 6.f;
+            mapCenterX = ((address & 255) + .5f) / 256;
+            mapCenterY = ((address >> 8) + .5f) / 256;
+            saveSettings();
+        }
+    }
+    void voicePanel() {
+        if (!history.selected()) { ImGui::TextUnformatted("Open an SPC file."); return; }
+        drawVoiceTable(tableVoices, &voiceFilter);
     }
     void dspPanel() {
-        const auto* snapshot = history.selected(); if (!snapshot) return;
-        const auto* dsp = snapshot->state.data() + 32;
-        ImGui::Text("DIR $%02X00 · ESA $%02X00 · EDL %u · FLG $%02X", dsp[0x5d], dsp[0x6d], dsp[0x7d] & 15, dsp[0x6c]);
-        if (ImGui::BeginTable("DSP registers", 17, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
-            ImGui::TableSetupColumn("Address"); for (unsigned x = 0; x < 16; ++x) { char label[8]; std::snprintf(label, sizeof(label), "%X", x); ImGui::TableSetupColumn(label); }
+        if (!history.selected()) { ImGui::TextUnformatted("Open an SPC file."); return; }
+        const auto* dsp = registers.data();
+        ImGui::TextWrapped("DIR $%02X00 · ESA $%02X00 · EDL %u · FLG $%02X", dsp[0x5d], dsp[0x6d], dsp[0x7d] & 15, dsp[0x6c]);
+        if (ImGui::BeginTable("DSP registers", 17, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("Address");
+            for (unsigned x = 0; x < 16; ++x) {
+                char label[8]; std::snprintf(label, sizeof(label), "%X", x);
+                ImGui::TableSetupColumn(label, ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("WW").x);
+            }
             ImGui::TableHeadersRow();
             for (unsigned row = 0; row < 8; ++row) {
-                ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::Text("$%02X", row * 16);
-                for (unsigned column = 0; column < 16; ++column) { ImGui::TableNextColumn(); ImGui::Text("%02X", dsp[row * 16 + column]); }
+                ImGui::TableNextRow(); ImGui::TableNextColumn();
+                ImGui::PushStyleColor(ImGuiCol_Text, voiceColors[row]);
+                char label[20]; std::snprintf(label, sizeof(label), "V%u · $%02X", row+1, row*16);
+                if (ImGui::Selectable(label, voiceFilter == (1u<<row))) voiceFilter = voiceFilter == (1u<<row) ? 0 : (1u<<row);
+                ImGui::PopStyleColor();
+                for (unsigned column = 0; column < 16; ++column) {
+                    ImGui::TableNextColumn();
+                    if (column <= 9 && voiceFilter == (1u<<row)) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, (voiceColors[row] & 0xffffff) | 0x38000000u);
+                    ImGui::Text("%02X", dsp[row * 16 + column]);
+                }
             }
             ImGui::EndTable();
         }
@@ -823,11 +956,34 @@ struct PlayerUI::Impl {
             current->metadata.has_id666 ? (current->metadata.binary_id666 ? "binary" : "text") : "absent",
             current->metadata.song_seconds, current->metadata.fade_milliseconds);
     }
+    std::string timingDetails() const {
+        if (!timing.samples) return "Collecting frame timings...";
+        char detail[480], gpu[32] = "unavailable";
+        if (timing.gpu >= 0) std::snprintf(gpu, sizeof(gpu), "%.2f ms", timing.gpu);
+        std::snprintf(detail, sizeof(detail),
+            "CPU %.2f ms · GPU %s · DXGI wait %.2f ms · Present %.2f ms\n"
+            "Frame interval %.2f ms average · %.2f ms p95 · %u of %u late\n"
+            "Late means more than 1.5 target intervals between submissions.",
+            timing.cpu, gpu, timing.wait, timing.present, timing.interval, timing.p95, timing.late, timing.samples);
+        return detail;
+    }
     void settingsPanel() {
         bool changed = false;
-        int rateIndex = settings.rate == 30 ? 0 : settings.rate == 60 ? 1 : 2;
+        int rateIndex = settings.rate == 30 ? 0 : settings.rate == 60 ? 1 : static_cast<int>(settings.displayDivisor) + 1;
         ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleDpi);
-        if (ImGui::Combo("Refresh rate", &rateIndex, "30 Hz\0" "60 Hz\0" "Display\0")) { settings.rate = rateIndex == 0 ? 30 : rateIndex == 1 ? 60 : 0; changed = true; }
+        if (ImGui::Combo("Refresh rate", &rateIndex,
+                "30 Hz\0" "60 Hz\0" "Display\0" "Half display\0" "One-third display\0" "Quarter display\0")) {
+            settings.rate = rateIndex == 0 ? 30 : rateIndex == 1 ? 60 : 0;
+            settings.displayDivisor = rateIndex < 2 ? 1u : static_cast<unsigned>(rateIndex - 1);
+            changed = true;
+        }
+        int presentation = settings.smoothPresentation ? 1 : 0;
+        ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleDpi);
+        if (ImGui::Combo("Presentation", &presentation, "Low latency\0Smooth\0")) {
+            settings.smoothPresentation = presentation == 1;
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Low latency: 2 buffers, 1 queued frame.\nSmooth: 3 buffers, up to 2 queued frames. May add a frame of delay.");
         ImGui::SetNextItemWidth(180 * ImGui::GetStyle().FontScaleDpi);
         changed |= ImGui::Combo("Palette", &settings.palette, "Spectrum\0Scope\0Original\0Grayscale\0Accessible\0");
         changed |= ImGui::Checkbox("Activity persistence", &settings.persistence);
@@ -841,18 +997,20 @@ struct PlayerUI::Impl {
         ImGui::SameLine();
         if (ImGui::Button("Export settings")) { const auto path = chooseSave(window, L"Visual-SPC-Player-settings.json"); if (!path.empty()) library.save(path, serializeSettings(settings)); }
         ImGui::Separator();
-        ImGui::Text("Visual SPC Player %s · x64 / SSE2 baseline", SPC_PLAYER_VERSION);
+        ImGui::Text("Visual SPC Player %s · x64 · %s analysis", SPC_PLAYER_VERSION, analysisBackendName());
 #ifdef NDEBUG
         ImGui::TextUnformatted(SPC_HAS_IPO ? "Release: /O2 + IPO" : "Release: /O2");
 #else
         ImGui::TextUnformatted("Debug build");
 #endif
-        ImGui::TextWrapped("Native C++20 · WASAPI shared audio · Direct3D 11 · GPU: %s%s", utf8(graphics->adapterName).c_str(), graphics->software ? " (software WARP)" : "");
+        ImGui::TextWrapped("Native C++20 · WASAPI shared audio · Direct3D 11 · %s", adapter.c_str());
         ImGui::Text("Audio endpoint: %u Hz · HRESULT $%08lX · history %.1f MiB", audio.sampleRate(), audio.lastError(), history.payloadBytes() / 1048576.0);
         if (anchor.rate) ImGui::Text("Endpoint: %u channels · %u-bit %s · period %u frames (%.3f ms) · buffer %u frames",
             anchor.channels, anchor.bits, anchor.floating ? "float" : "PCM", anchor.periodFrames,
             anchor.periodFrames * 1000.0 / anchor.rate, anchor.bufferFrames);
-        ImGui::Text("Display: %.3f Hz · rendering %.3f ms", static_cast<double>(displayNumerator) / displayDenominator, renderMilliseconds);
+        ImGui::Text("Display %.3f Hz · VSync · %u buffers · queue limit %u",
+            static_cast<double>(displayNumerator) / displayDenominator, graphics->bufferCount(), graphics->frameLatency());
+        ImGui::TextWrapped("%s", timingDetails().c_str());
         if (settings.diagnostic) {
             ImGui::Separator();
             const auto spectrumStats=spectrumRenderer?spectrumRenderer->stats():SpectrumRenderStats{};
@@ -871,63 +1029,145 @@ struct PlayerUI::Impl {
             }
         }
     }
+    void content(int tab, ImVec2 size) {
+        ImGui::PushID(tab);
+        ImGui::BeginChild("Panel content", size, 0, ImGuiWindowFlags_NoBackground | ((tab == 0 || tab == 3) ? fixedRegionFlags : 0));
+        try {
+            if (tab == 0) memoryPanel(); else if (tab == 1) voicePanel();
+            else if (tab == 2) dspPanel(); else if (tab == 3) spectrogramPanel();
+            else if (tab == 4) trackPanel(); else if (tab == 5) settingsPanel();
+            else if (drawAbout()) {
+                const auto path = chooseSave(window, L"Visual-SPC-Player-source.zip", true);
+                if (!path.empty()) {
+                    const auto source = embeddedSource();
+                    status = library.save(path, std::string(source)) ? "" : "Source ZIP could not be saved. Try again.";
+                }
+            }
+        } catch (const std::exception& error) { if(FAILED(graphics->device->GetDeviceRemovedReason())) throw; status = error.what(); }
+        ImGui::EndChild();
+        ImGui::PopID();
+    }
+    void chooseLayout(Layout next) {
+        if ((next == Layout::Split || next == Layout::Focus) && panel != 0 && panel != 3) selectPanel(0);
+        if (next == Layout::Analysis && panel > 3) selectPanel(0);
+        if (next == Layout::Split && settings.seconds != settings.spectrumSeconds) {
+            if (panel == 3) settings.seconds = settings.spectrumSeconds;
+            else settings.spectrumSeconds = settings.seconds;
+            saveSettings();
+        }
+        workspace.choose(next);
+        layoutDirty = true;
+    }
+    void navigation() {
+        if (focus()) {
+            if (ImGui::Button("Exit focus") || ImGui::IsKeyPressed(ImGuiKey_Escape)) workspace.exitFocus();
+            ImGui::SameLine(); ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", panel == 3 ? "Spectrogram" : settings.waterfall ? "ARAM  /  Waterfall" : "ARAM  /  Map");
+            return;
+        }
+        FlowToolbar tabs;
+        const float dpi = ImGui::GetStyle().FontScaleDpi;
+        for (int i = 0; i < 7; ++i) {
+            const auto label = std::array{"ARAM", "Voices", "DSP", "Spectrogram", "Track", "Settings", "About"}[i];
+            tabs.next(FlowToolbar::buttonWidth(label));
+            if (segmentButton(label, panel == i, true)) selectPanel(i);
+        }
+        const float width = 122*dpi;
+        tabs.next(width);
+        const float right = ImGui::GetContentRegionAvail().x;
+        if (right > width) ImGui::SetCursorPosX(ImGui::GetCursorPosX()+right-width);
+        ImGui::SetNextItemWidth(width);
+        int layout = static_cast<int>(workspace.layout);
+        if (ImGui::Combo("##Workspace layout", &layout, "Single\0Analysis\0Split\0Focus\0")) chooseLayout(static_cast<Layout>(layout));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Workspace layout · F11 toggles focus");
+        ImGui::Separator();
+    }
+    void workspaceContent() {
+        navigation();
+        splitPlotTop = 0;
+        refreshInstruments();
+        const auto area = ImGui::GetContentRegionAvail();
+        const float dpi = ImGui::GetStyle().FontScaleDpi;
+        const auto gap = ImGui::GetStyle().ItemSpacing;
+        if (split()) {
+            const auto panes = splitGeometry(area, dpi, gap.x);
+            content(0, panes.first);
+            if (panes.horizontal) ImGui::SameLine();
+            else splitPlotTop = 0;
+            content(3, panes.second);
+        } else if (workspace.inspect(panel)) {
+            const float width = std::min(226*dpi, area.x*.39f);
+            content(panel, {std::max(1.f,area.x-width-gap.x),0});
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(21,27,37,255));
+            if (ImGui::BeginChild("Voice inspector", {0,0}, ImGuiChildFlags_Borders)) inspector();
+            ImGui::EndChild(); ImGui::PopStyleColor();
+        } else content(panel, {0,0});
+    }
     void draw() {
         const auto start = now100ns();
         auto* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(viewport->WorkPos); ImGui::SetNextWindowSize(viewport->WorkSize);
-        ImGui::Begin("Visual SPC Player", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | fixedRegionFlags);
+        ImGui::Begin("Visual SPC Player", nullptr, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | fixedRegionFlags);
         transport();
         const float header=ImGui::GetCursorScreenPos().y-ImGui::GetWindowPos().y;
         headerMin=std::min(headerMin,header); headerMax=std::max(headerMax,header);
         footerText = {};
-        if (panel == 0) {
+        if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
+            if (focus()) workspace.exitFocus();
+            else if (panel == 0 || panel == 3) chooseLayout(Layout::Focus);
+        }
+        if (workspace.aramVisible(panel)) {
             footerText.inspection = "Scroll to zoom · drag to pan · hover to inspect";
             footerText.legend = settings.mode == 0 ? (settings.activityVoice ? "White: multiple voices · Teal: shared echo · Gray: other access" : "Read (blue) · Write (green) · Execute (amber) · overlaps blend") :
                 settings.mode == 2 ? "Change density · 0–100% of bytes changed" : "Data describes the selected captured state";
         }
-        const bool layoutChanged = drawWorkspace(sidebar, [&] {
-            FlowToolbar tabs;
-            for (int i = 0; i < 7; ++i) {
-                const auto label = std::array{"ARAM", "Voices", "DSP", "Spectrogram", "Track", "Settings", "About"}[i];
-                const float width = std::max(70 * ImGui::GetStyle().FontScaleDpi, FlowToolbar::buttonWidth(label));
-                tabs.next(width);
-                if (ImGui::Selectable(label, panel == i, 0, ImVec2(width, 0))) {
-                    panel = i;
-                    if(panel!=3) maintainGraphics();
-                    if (settings.spectrogram != (panel == 3)) { settings.spectrogram = panel == 3; saveSettings(); }
+        if (focus()) {
+            workspaceContent();
+        } else {
+            const bool layoutChanged = drawWorkspace(sidebar, [&] {
+                workspaceContent();
+            }, [&] {
+                try { libraryPanel(); } catch (const std::exception& error) { status = error.what(); }
+            }, [&] {
+                if (ImGui::GetTime() < nextStats) {
+                    footerText.live = cachedLive; footerText.performance = cachedPerformance;
+                    footerText.detail = cachedDetails;
+                    return footerText;
                 }
+                nextStats = ImGui::GetTime() + .2;
+                char live[180], performance[220];
+                const char* state = intent.playing() ? (audio.sampleRate() ? "Live" : "Waiting for audio device") : "Paused";
+                if (timing.samples) {
+                    std::snprintf(live, sizeof(live), "%s · %.0f draws/s · target %.2f Hz · %u late",
+                        state, 1000.0 / timing.interval, timing.targetHz, timing.late);
+                    char gpu[24] = "n/a";
+                    if (timing.gpu >= 0) std::snprintf(gpu, sizeof(gpu), "%.2f", timing.gpu);
+                    std::snprintf(performance, sizeof(performance), "CPU %.2f · GPU %s · Wait %.2f · p95 %.2f ms",
+                        timing.cpu, gpu, timing.wait, timing.p95);
+                } else {
+                    std::snprintf(live, sizeof(live), "%s · target %.2f Hz", state, timing.targetHz);
+                    std::snprintf(performance, sizeof(performance), "Collecting frame timings...");
+                }
+                footerText.live = live; footerText.performance = performance;
+                char historyInfo[160];
+                std::snprintf(historyInfo, sizeof(historyInfo), "%.1f s / %.1f MiB history · %zu pending rows",
+                    history.retainedSeconds(), history.payloadBytes() / 1048576.0, waterfallRenderer->pendingCount());
+                footerText.detail = adapter + " · " + analysisBackendName() + (graphics->smooth() ? " · Smooth\n" : " · Low latency\n") +
+                    timingDetails() + "\n" + historyInfo;
+                cachedDetails = footerText.detail; cachedPerformance = performance; cachedLive = live;
+                return footerText;
+            });
+            if ((layoutChanged || layoutDirty) && !smoke && !storage.empty()) {
+                const auto mode = focus() ? workspace.previous : workspace.layout;
+                if (!library.save(storage / L"layout.json", nlohmann::json{{"libraryOpen", sidebar.open},
+                    {"libraryPinned", sidebar.pinned}, {"workspace", static_cast<int>(mode)}}.dump(2)))
+                    status = "The file worker is busy. Workspace changes could not be saved.";
             }
-            ImGui::Separator();
-            ImGui::BeginChild("Panel content", ImVec2(0, 0), 0, (panel == 0 || panel == 3) ? fixedRegionFlags : 0);
-            try {
-                if (panel == 0) memoryPanel(); else if (panel == 1) voicePanel();
-                else if (panel == 2) dspPanel(); else if (panel == 3) spectrogramPanel();
-                else if (panel == 4) trackPanel(); else if (panel == 5) settingsPanel();
-                else if (drawAbout()) {
-                    const auto path = chooseSave(window, L"Visual-SPC-Player-source.zip", true);
-                    if (!path.empty()) {
-                        const auto source = embeddedSource();
-                        status = library.save(path, std::string(source)) ? "" : "Source ZIP could not be saved. Try again.";
-                    }
-                }
-            } catch (const std::exception& error) { if(FAILED(graphics->device->GetDeviceRemovedReason())) throw; status = error.what(); }
-            ImGui::EndChild();
-        }, [&] {
-            try { libraryPanel(); } catch (const std::exception& error) { status = error.what(); }
-        }, [&] {
-            char live[180], performance[220];
-            std::snprintf(live, sizeof(live), "%s · %.0f draws/s · target %.2f Hz", intent.playing() ? (audio.sampleRate() ? "Live" : "Waiting for audio device") : "Paused", actualFps, targetRate());
-            std::snprintf(performance, sizeof(performance), "Render %.2f ms · %.1f s / %.1f MiB history · %zu pending rows", renderMilliseconds, history.retainedSeconds(), history.payloadBytes() / 1048576.0, waterfallRenderer->pendingCount());
-            footerText.live = live; footerText.performance = performance;
-            return footerText;
-        });
-        if (layoutChanged && !smoke && !storage.empty())
-            if (!library.save(storage / L"layout.json", nlohmann::json{{"libraryOpen", sidebar.open}, {"libraryPinned", sidebar.pinned}}.dump(2)))
-                status = "The file worker is busy; library layout has not been saved.";
+            layoutDirty = false;
+        }
         ImGui::End();
-        ++frameCounter; const auto now = now100ns();
-        if (now - fpsAt >= 10000000) { actualFps = frameCounter * 10000000.0 / (now - fpsAt); frameCounter = 0; fpsAt = now; }
-        renderMilliseconds = (now - start) / 10000;
+        renderMilliseconds = (now100ns() - start) / 10000;
         if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space)) intent.setPlaying(!intent.playing());
     }
 };
@@ -937,17 +1177,35 @@ void PlayerUI::tick() { impl_->tick(); }
 void PlayerUI::draw() { impl_->draw(); }
 void PlayerUI::maintainGraphics(bool visible) { impl_->maintainGraphics(visible); impl_->recordSpectrumReport(); }
 void PlayerUI::setSmokePanel(unsigned panel) { if(impl_->smoke && panel<7) impl_->panel=static_cast<int>(panel); }
+void PlayerUI::setSmokeWorkspace(unsigned phase) {
+    if (!impl_->smoke) return;
+    impl_->sidebar.open = false;
+    impl_->settings.mode = 0; impl_->settings.waterfall = true;
+    impl_->settings.activityVoice = true; impl_->voiceFilter = 4;
+    impl_->settings.rate = 0; impl_->settings.displayDivisor = 1;
+    impl_->panel = phase == 3 ? 2 : 0;
+    if (phase == 2) impl_->workspace.choose(Layout::Focus);
+    else if (phase == 4) impl_->workspace.choose(Layout::Single);
+    else impl_->workspace.choose(phase == 1 ? Layout::Split : Layout::Analysis);
+}
 void PlayerUI::open(const std::vector<std::filesystem::path>& paths) { impl_->open(paths); }
 void PlayerUI::graphicsReset(D3DDevice& graphics) { impl_->resetGraphics(graphics); }
 void PlayerUI::setDisplayRate(unsigned numerator, unsigned denominator) {
     if (numerator && denominator) { impl_->displayNumerator = numerator; impl_->displayDenominator = denominator; }
 }
-double PlayerUI::targetRate() const noexcept { return impl_->targetRate(); }
-bool PlayerUI::continuous() const noexcept {
-    return impl_->intent.playing() || (impl_->panel == 0 && impl_->settings.waterfall && impl_->waterfallRenderer->pendingCount()) ||
-        (impl_->panel == 3 && impl_->spectrumRenderer && impl_->spectrumRenderer->stats().pending);
+FramePacing PlayerUI::pacing() const noexcept { return impl_->pacing(); }
+bool PlayerUI::smoothPresentation() const noexcept { return impl_->settings.smoothPresentation; }
+void PlayerUI::presentationFailed() {
+    impl_->settings.smoothPresentation = impl_->graphics->smooth();
+    impl_->saveSettings();
+    impl_->status = "The display driver rejected the presentation mode. The previous mode is still active.";
 }
-void PlayerUI::setSmokeVolume(bool spectrogram,bool stress) { impl_->smoke = true; impl_->settings.volume = 0; if(spectrogram) { impl_->panel=3; impl_->settings.spectrogram=true; impl_->settings.spectrumDifference=true; impl_->settings.spectrumFft=4096; impl_->settings.spectrumHop=stress?64:256; if(stress) { impl_->settings.spectrumSampling=2; impl_->settings.spectrumSeconds=10; impl_->settings.spectrumTemporal=true; impl_->settings.spectrumTemporalMs=200; } } }
+void PlayerUI::setTiming(const TimingSummary& timing) { impl_->timing = timing; }
+bool PlayerUI::continuous() const noexcept {
+    return impl_->intent.playing() || (impl_->workspace.aramVisible(impl_->panel) && impl_->settings.waterfall && impl_->waterfallRenderer->pendingCount()) ||
+        (impl_->workspace.spectrumVisible(impl_->panel) && impl_->spectrumRenderer && impl_->spectrumRenderer->stats().pending);
+}
+void PlayerUI::setSmokeVolume(bool spectrogram,bool stress) { impl_->smoke = true; impl_->workspace.choose(Layout::Single); impl_->settings.volume = 0; if(spectrogram) { impl_->panel=3; impl_->settings.spectrogram=true; impl_->settings.spectrumDifference=true; impl_->settings.spectrumFft=4096; impl_->settings.spectrumHop=stress?64:256; if(stress) { impl_->settings.spectrumSampling=2; impl_->settings.spectrumSeconds=10; impl_->settings.spectrumTemporal=true; impl_->settings.spectrumTemporalMs=200; } } }
 void PlayerUI::writeSpectrumReport(const std::filesystem::path& path) {
     const auto& s=impl_->settings;
     std::ofstream out(path);

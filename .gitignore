@@ -18,6 +18,7 @@ __pycache__/
 public/spc_core.wasm
 public/spc_core.js
 public/spc_spectrum.wasm
+public/spc_spectrum_simd.wasm
 public/Visual-SPC-Player-source.zip
 /Visual-SPC-Player.html
 /*.zip

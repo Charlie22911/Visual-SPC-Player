@@ -6,13 +6,13 @@ import { isActivityMode, isBitMode, isEntropyMode, isVoiceMode, isXorMode, type 
 import { NumericGpu } from './numericGpu';
 import { numericMapSource, renderSampledMap, summarizeMapFootprint } from './mapSampling';
 import { describeVoiceAccess, expandVoiceTrace, voiceMaskAt } from './voiceTrace';
-import { formatAddress } from './mapping';
+import { byteCoordinates, formatAddress } from './mapping';
 import type { MemoryViewHandle, DrawStats } from './viewTypes';
 import type { VisualStream } from '../audio/visualStream';
 import { ARAM_BYTES, type Snapshot } from '../audio/protocol';
 import { ActivityHistory, renderAram, type AramMode } from './renderer';
 import { type PalettePreset } from './palettes';
-import { centeredViewport, pinchViewport, zoomAt, type Viewport } from './viewport';
+import { centerLogicalPoint, centeredViewport, pinchViewport, zoomAt, type Viewport } from './viewport';
 import type { VisualizerRate } from '../settings';
 
 type Props = {
@@ -31,6 +31,7 @@ type Props = {
   displayHz: number | null;
   mapSampling?: MemorySampling;
   voiceFilter?: number;
+  locator?: { address: number } | null;
   inspectorTarget?: HTMLElement | null;
 };
 
@@ -52,6 +53,7 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
   displayHz,
   mapSampling = 'nearest',
   voiceFilter = 0,
+  locator,
   inspectorTarget,
 }: Props, ref) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -65,13 +67,13 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
   const [canvasFallback, setCanvasFallback] = useState(false);
   const redraw = useRef<(() => void) | null>(null);
   const view = useRef<Viewport>({ scale: 1, offsetX: 0, offsetY: 0 });
-  const held = useRef(new Uint8Array(ARAM_BYTES));
+  const [held] = useState(() => new Uint8Array(ARAM_BYTES));
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const drawMeasurements = useRef({ count: 0, totalMs: 0, maxMs: 0, since: 0 });
-  const xor = useRef(new Uint8Array(ARAM_BYTES));
-  const voices = useRef(new Uint16Array(ARAM_BYTES));
+  const [xor] = useState(() => new Uint8Array(ARAM_BYTES));
+  const [voices] = useState(() => new Uint16Array(ARAM_BYTES));
   const usesNumericPath = mapSampling !== 'nearest' || mode === 'density' || isVoiceMode(mode);
-  const entropy = useRef(new Float32Array(2048));
+  const [entropy] = useState(() => new Float32Array(2048));
   const entropyId = useRef({ id: -1, mode: '' });
   const inspector = useRef<HTMLDivElement>(null);
   const selected = useRef<{ address: number; lane: number } | null>(null);
@@ -83,6 +85,10 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
   view.current = viewport;
 
   const logical = dimensions(mode);
+  const tileWidth = isBitMode(mode) ? 4 : 1, tileHeight = isBitMode(mode) ? 2 : 1;
+  const addressPoint = locator && byteCoordinates(locator.address);
+  const centerX = ((addressPoint?.x ?? 0) + .5) * tileWidth;
+  const centerY = ((addressPoint?.y ?? 0) + .5) * tileHeight;
   const showInspection = () => {
     if (!inspector.current || !selected.current) return;
     const record = memoryHistory.latest();
@@ -91,8 +97,8 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
     if (mapSampling === 'area' && hoverPoint.current) {
       const dpr = Math.max(1, globalThis.devicePixelRatio || 1), v = view.current, step = 1 / (v.scale * dpr);
       const lx = (Math.floor(hoverPoint.current.x * dpr) / dpr - v.offsetX) / v.scale, ly = (Math.floor(hoverPoint.current.y * dpr) / dpr - v.offsetY) / v.scale;
-      const source = numericMapSource(mode, isXorMode(mode) || mode === 'density' ? xor.current : record.payload,
-        record.combinedActivity, held.current, entropy.current, isVoiceMode(mode) ? voices.current : undefined, !!memoryHistory.previous(record));
+      const source = numericMapSource(mode, isXorMode(mode) || mode === 'density' ? xor : record.payload,
+        record.combinedActivity, held, entropy, isVoiceMode(mode) ? voices : undefined, !!memoryHistory.previous(record));
       const area = summarizeMapFootprint(source, isBitMode(mode), lx, ly, lx + step, ly + step);
       const kinds = isActivityMode(mode) && !isVoiceMode(mode) && activityPersistence && !activityByteBackground ? area.held : area.kind;
       const accesses = [kinds & 1 ? 'Read' : '', kinds & 2 ? 'Write' : '', kinds & 4 ? 'Execute' : ''].filter(Boolean).join(' + ') || 'No access';
@@ -112,7 +118,7 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
       return;
     }
     if (!isEntropyMode(mode)) {
-      const data = isXorMode(mode) ? xor.current[address] : record.payload[address];
+      const data = isXorMode(mode) ? xor[address] : record.payload[address];
       const i = address >>> 3, mask = 1 << (address & 7), a = record.combinedActivity;
       const kinds = isActivityMode(mode) && !isVoiceMode(mode) && activityPersistence && !activityByteBackground ? history.kindAt(address, performance.now()) : (a[i] & mask ? 1 : 0) | (a[8192 + i] & mask ? 2 : 0) | (a[16384 + i] & mask ? 4 : 0);
       const access = [kinds & 1 ? 'Read' : '', kinds & 2 ? 'Write' : '', kinds & 4 ? 'Execute' : ''].filter(Boolean).join(' + ') || 'No access';
@@ -120,7 +126,7 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
       inspector.current.textContent = `${formatAddress(address)} · ${reading} · ${isVoiceMode(mode) ? describeVoiceAccess((voiceMaskAt(record.voiceTrace, address) << 3) | (access === 'No access' ? 0 : 1), record.payload) : access}`;
       return;
     }
-    const value = entropy.current[(mode === 'entropy-bits' ? lane * 256 : 0) + (address >>> 8)];
+    const value = entropy[(mode === 'entropy-bits' ? lane * 256 : 0) + (address >>> 8)];
     inspector.current.textContent = `${formatAddress(address)} · ${mode === 'entropy-bits' ? `Bit ${7 - lane} · ${value.toFixed(3)} bits` : `${value.toFixed(3)} bits/byte`} · ${formatAddress(address & 0xff00)}–${formatAddress((address & 0xff00) + 255)} (256-byte block)`;
   };
   const inspectAddress = (point: { x: number; y: number }) => {
@@ -158,6 +164,18 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
     observer.observe(stage);
     return () => observer.disconnect();
   }, [active, fit, logical.height, logical.width]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!locator || !active || !stage) return;
+    selected.current = { address: locator.address, lane: 0 };
+    hoverPoint.current = null;
+    setFit(false);
+    setViewport(current => centerLogicalPoint(
+      { ...current, scale: Math.max(current.scale, 12 / tileHeight) },
+      { x: centerX, y: centerY }, stage.clientWidth, stage.clientHeight,
+    ));
+  }, [active, locator, centerX, centerY, tileHeight]);
 
   useEffect(() => {
     if (!active) return;
@@ -202,40 +220,40 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
       if (record && previous && (isXorMode(mode) || mode === 'density')) {
         for (let a = 0; a < ARAM_BYTES; a++) {
           const mask = record.payload[a] ^ previous.payload[a];
-          xor.current[a] = mode === 'density' ? +(mask !== 0) : mask;
+          xor[a] = mode === 'density' ? +(mask !== 0) : mask;
         }
       }
-      if (isVoiceMode(mode)) expandVoiceTrace(record?.voiceTrace, voices.current);
+      if (isVoiceMode(mode)) expandVoiceTrace(record?.voiceTrace, voices);
       if (isEntropyMode(mode) && record && (entropyId.current.id !== record.id || entropyId.current.mode !== mode)) {
-        if (mode === 'entropy-bits') blockBitEntropies(record.payload, entropy.current); else blockEntropies(record.payload, entropy.current);
+        if (mode === 'entropy-bits') blockBitEntropies(record.payload, entropy); else blockEntropies(record.payload, entropy);
         entropyId.current = { id: record.id, mode };
       }
-      if (!record) { entropy.current.fill(0); entropyId.current = { id: -1, mode: '' }; }
+      if (!record) { entropy.fill(0); entropyId.current = { id: -1, mode: '' }; }
       const ram = payload ? new Uint8Array(payload, 0, ARAM_BYTES) : blank;
       if (graphics || usesNumericPath) {
         if (next !== lastApplied && activityPersistence && !paired && !isVoiceMode(mode) && mode !== 'density' && !isEntropyMode(mode) && !isXorMode(mode) && activity) history.apply(activity, started);
-        if (activityPersistence) history.copyKinds(held.current, started); else held.current.fill(0);
+        if (activityPersistence) history.copyKinds(held, started); else held.fill(0);
         const dpr = Math.max(1, globalThis.devicePixelRatio || 1), stage = stageRef.current!;
         const w = Math.max(1, Math.round(stage.clientWidth * dpr)), h = Math.max(1, Math.round(stage.clientHeight * dpr));
         const physical = { scale: view.current.scale * dpr, offsetX: view.current.offsetX * dpr, offsetY: view.current.offsetY * dpr };
         canvas.style.transform = 'none'; canvas.style.width = `${stage.clientWidth}px`; canvas.style.height = `${stage.clientHeight}px`;
         canvas.dataset.renderer = graphics ? 'webgl2' : 'canvas2d';
-        const bytes = isXorMode(mode) || mode === 'density' ? xor.current : ram, flags = access ?? new Uint8Array(24576);
-        const sourceMasks = isVoiceMode(mode) ? voices.current : undefined;
+        const bytes = isXorMode(mode) || mode === 'density' ? xor : ram, flags = access ?? new Uint8Array(24576);
+        const sourceMasks = isVoiceMode(mode) ? voices : undefined;
         const trails = activityPersistence && !paired && !sourceMasks && mode !== 'density';
         if (graphics) {
-          graphics.uploadMap(bytes, flags, held.current, entropy.current, sourceMasks);
+          graphics.uploadMap(bytes, flags, held, entropy, sourceMasks);
           graphics.draw({ mode, palette, sampling: mapSampling, activityByteBackground: paired, voiceFilter }, w, h, 0, physical, previous !== null, trails);
         }
         else if (context) {
           if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h;
           if (renderImage.current?.width !== w || renderImage.current?.height !== h) renderImage.current = context.createImageData(w, h);
-          renderSampledMap(renderImage.current!, numericMapSource(mode, bytes, flags, held.current, entropy.current, sourceMasks, previous !== null), mode, palette, mapSampling, physical, paired, previous !== null, trails, voiceFilter);
+          renderSampledMap(renderImage.current!, numericMapSource(mode, bytes, flags, held, entropy, sourceMasks, previous !== null), mode, palette, mapSampling, physical, paired, previous !== null, trails, voiceFilter);
           context.putImageData(renderImage.current!, 0, 0);
         }
       } else if (context) {
         canvas.style.width = ''; canvas.style.height = ''; canvas.style.transform = `translate(${view.current.offsetX}px, ${view.current.offsetY}px) scale(${view.current.scale})`;
-        renderAram(mode, ram, activityPersistence && !paired ? history : null, activityPersistence && !paired && next === lastApplied ? null : activity, started, palette, renderImage.current!.data, { xor: xor.current, xorValid: previous !== null, entropy: entropy.current, activityByteBackground });
+        renderAram(mode, ram, activityPersistence && !paired ? history : null, activityPersistence && !paired && next === lastApplied ? null : activity, started, palette, renderImage.current!.data, { xor: xor, xorValid: previous !== null, entropy: entropy, activityByteBackground });
         context.putImageData(renderImage.current!, 0, 0);
       }
       lastApplied = next;
@@ -406,6 +424,11 @@ export const MapView = forwardRef<MemoryViewHandle, Props>(function MapView({
               : 'translate(' + viewport.offsetX + 'px, ' + viewport.offsetY + 'px) scale(' + viewport.scale + ')',
           }}
         />
+        {locator && <span className="brr-marker" style={{
+          left: viewport.offsetX + centerX * viewport.scale,
+          top: viewport.offsetY + centerY * viewport.scale,
+          width: tileWidth * viewport.scale, height: tileHeight * viewport.scale,
+        }}><span>BRR {formatAddress(locator.address)}</span></span>}
         {active && (() => { const detail = <div ref={inspector} className="map-metric-inspector" aria-live="polite">Hover or tap a memory cell to inspect it</div>; return inspectorTarget ? createPortal(detail, inspectorTarget) : detail; })()}
         {!snapshot && <div className="map-empty">Choose an SPC file to begin</div>}
       </div>

@@ -38,12 +38,14 @@ float4 activityColor(uint kind, float value) {
             uint3(255,118,112),uint3(110,240,240),uint3(244,227,92),uint3(255,158,208)
         };
         uint voices = (kind >> 3) & 255;
-        if (voiceFilter) { voices &= voiceFilter; kind = voices; }
+        bool dim = voiceFilter != 0 && voices != 0 && (voices & voiceFilter) == 0;
+        if (voiceFilter && !dim) voices &= voiceFilter;
         float3 rgb = float3(2,5,12);
         if (countbits(voices) > 1) rgb = float3(241,245,249);
         else if (voices) rgb = colors[firstbitlow(voices)];
         else if (kind & 2048) rgb = float3(77,225,202);
         else if (kind) rgb = float3(115,129,150);
+        if (dim) rgb = floor(rgb * 0.25 + 0.5);
         foreground = float4(rgb / 255, 1);
     }
     if (!underlay) return foreground;

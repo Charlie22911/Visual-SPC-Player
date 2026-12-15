@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 namespace visual_spc {
 class PlaybackIntent {
@@ -50,8 +51,8 @@ public:
     void reset() noexcept { bytes_.fill(0); pending_ = false; }
     void drawn() noexcept { pending_ = false; }
     void add(const std::array<uint8_t, 24576>& access) noexcept {
-        if (!pending_) bytes_.fill(0);
-        for (size_t i = 0; i < bytes_.size(); ++i) bytes_[i] |= access[i];
+        if (!pending_) bytes_ = access;
+        else for (size_t i = 0; i < bytes_.size(); ++i) bytes_[i] |= access[i];
         pending_ = true;
     }
     const auto& bytes() const noexcept { return bytes_; }
@@ -67,8 +68,35 @@ public:
 inline float clampMapScale(float scale) noexcept {
     return std::isnan(scale) ? 1.0f : std::clamp(scale, 0.01f, 256.0f);
 }
+struct FramePacing {
+    unsigned numerator, denominator, syncInterval;
+
+    double rate() const noexcept { return static_cast<double>(numerator) / denominator; }
+};
+
+inline FramePacing framePacing(unsigned displayNumerator, unsigned displayDenominator,
+                               unsigned fixedRate, unsigned displayDivisor) noexcept {
+    unsigned interval = displayDivisor;
+    if (fixedRate) {
+        const double ratio = static_cast<double>(displayNumerator) / (static_cast<double>(displayDenominator) * fixedRate);
+        const double nearest = std::round(ratio);
+        // Treat fractional refresh standards such as 59.94 Hz as a match for 60 Hz.
+        if (nearest < 1 || nearest > 4 || std::abs(ratio - nearest) > nearest * 0.002)
+            return {fixedRate, 1, 0};
+        interval = static_cast<unsigned>(nearest);
+    }
+    if (displayDenominator > std::numeric_limits<unsigned>::max() / interval)
+        return {fixedRate ? fixedRate : std::max(1u, displayNumerator / displayDenominator), 1, 0};
+    return {displayNumerator, displayDenominator * interval, interval};
+}
+
 inline double effectiveDrawRate(double selected, bool continuous) noexcept {
     return continuous ? selected : std::min(selected, 10.0);
+}
+
+inline double nextFrameDeadline(double deadline, double period, double now) noexcept {
+    const double next = deadline + period;
+    return next > now ? next : now + period;
 }
 inline PlotSampling plotSampling(float width, float height, float dpiScale, bool bits, uint32_t span) {
     if (!std::isfinite(dpiScale) || dpiScale <= 0 || !span) throw std::invalid_argument("Invalid logical plot");

@@ -21,7 +21,24 @@ std::vector<uint32_t> readTexture(D3DDevice& device, ID3D11ShaderResourceView* v
 }
 int main(int argc, char**) {
     try {
+        HWND window = CreateWindowExW(0, L"STATIC", L"Presentation test", WS_OVERLAPPEDWINDOW,
+            0, 0, 420, 320, nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+        CHECK(window);
+        {
+            D3DDevice swap(window, argc < 2);
+            for (bool smooth : {false, true, true, false}) {
+                CHECK(swap.setSmooth(smooth));
+                swap.resize(380, 260);
+                CHECK(swap.bufferCount() == (smooth ? 3u : 2u));
+                CHECK(swap.frameLatency() == (smooth ? 2u : 1u));
+                CHECK(WaitForSingleObject(swap.latencyHandle(), 2000) == WAIT_OBJECT_0);
+                swap.begin();
+                checkGpu(swap.present(1));
+            }
+        }
+        DestroyWindow(window);
         D3DDevice device(nullptr, argc < 2);
+        CHECK(!device.setSmooth(true)); // No swap chain in the offscreen renderer.
         MapRenderer renderer(device.device.Get(), device.context.Get());
         auto capture = std::make_unique<HistoryRecord>();
         auto previous = std::make_unique<HistoryRecord>();
@@ -32,6 +49,25 @@ int main(int argc, char**) {
             (*persistence)[a] = static_cast<uint8_t>(a & 7);
         }
         for (unsigned i = 0; i < 24576; ++i) capture->access[i] = static_cast<uint8_t>(i * 29 + (i >> 8));
+        const ViewConfig activity{Measurement::Activity};
+        const auto basic = mapInputs(activity, false);
+        CHECK(basic.access && !basic.ram && !basic.previous && !basic.persistence && !basic.voices);
+        const auto held = mapInputs(activity, true);
+        CHECK(!held.access && held.persistence);
+        const auto overlay = mapInputs({Measurement::Activity,true,false,true}, true);
+        CHECK(overlay.ram && overlay.access && !overlay.persistence);
+        CHECK(mapInputs({Measurement::Data,false,true}, true).previous);
+        CHECK(mapInputs({Measurement::Density}, false).previous);
+        CHECK(!mapInputs({Measurement::Data}, false).previous);
+        renderer.upload(*capture, nullptr, capture->access, *persistence, {}, nullptr, basic);
+        CHECK(renderer.draw(activity,0,false));
+        CHECK(!renderer.draw(activity,0,false));
+        CHECK(renderer.draw(activity,1,false));
+        CHECK(renderer.draw(activity,1,false,32,32,0,0,0.5f));
+        CHECK(!renderer.draw(activity,1,false,32,32,0,0,0.5f));
+        CHECK(renderer.draw(activity,1,false,32,32,1,0,0.5f));
+        renderer.upload(*capture, nullptr, capture->access, *persistence, {}, nullptr, basic);
+        CHECK(renderer.draw(activity,1,false,32,32,1,0,0.5f));
         Metrics metrics;
         for (unsigned palette = 0; palette < 5; ++palette)
         for (unsigned mode = 0; mode < 3; ++mode) for (bool bits : {false, true})
@@ -40,7 +76,7 @@ int main(int argc, char**) {
             for (bool underlay : {false, true}) {
                 ViewConfig view{static_cast<Measurement>(mode), bits, changes, underlay};
                 const auto entropy = metrics.entropy(capture->ram, bits);
-                renderer.upload(*capture, previous.get(), capture->access, *persistence, entropy);
+                renderer.upload(*capture, previous.get(), capture->access, *persistence, entropy, nullptr, mapInputs(view,true));
                 renderer.draw(view, palette, true);
                 const auto actual = renderer.readback();
                 const auto expected = referenceMap(*capture, previous.get(), capture->access, *persistence, entropy, view, palette, true);
@@ -60,7 +96,7 @@ int main(int argc, char**) {
         // Independent CPU footprint oracle: numeric means before palette lookup.
         for (bool bits : {false,true}) for (bool changes : {false,true}) {
             ViewConfig v{Measurement::Data,bits,changes,false};
-            renderer.upload(*capture,previous.get(),capture->access,*persistence,{});
+            renderer.upload(*capture,previous.get(),capture->access,*persistence,{},nullptr,mapInputs(v,false));
             renderer.draw(v,0,false,13,11,-0.25f,-0.125f,0.625f);
             const auto actual=renderer.readback();
             for(unsigned y=0;y<11;++y) for(unsigned x=0;x<13;++x) {
@@ -74,35 +110,54 @@ int main(int argc, char**) {
         }
         capture->ram.fill(0); previous->ram.fill(0); capture->access.fill(0);
         capture->access[0]=1; capture->access[8192]=2;
-        renderer.upload(*capture,previous.get(),capture->access,*persistence,{});
+        renderer.upload(*capture,previous.get(),capture->access,*persistence,{},nullptr,basic);
         renderer.draw({Measurement::Activity,false,false,false},0,false,1,1,0,0,0.5f);
         CHECK(renderer.readback()[0]==paletteTables[0][3][3]);
         capture->ram[0]=1;
-        renderer.upload(*capture,previous.get(),capture->access,*persistence,{});
+        renderer.upload(*capture,previous.get(),capture->access,*persistence,{},nullptr,mapInputs({Measurement::Data,true,true},false));
         renderer.draw({Measurement::Data,true,true,false},0,false,1,1,0,0,0.5f);
         CHECK(renderer.readback()[0]==paletteTables[0][1][0]); // Other bit lane changed.
         renderer.draw({Measurement::Density,false,false,false},0,false,1,1,0,0,0.5f);
         CHECK(renderer.readback()[0]==paletteTables[0][2][64]); // One of four bytes changed.
         auto masks = std::make_unique<VoiceMasks>();
         (*masks)[0] = 1; (*masks)[1] = 4; (*masks)[2] = 256;
-        renderer.upload(*capture, previous.get(), capture->access, *persistence, {}, masks.get());
         ViewConfig voiceView{Measurement::Activity,false,false,false,0,65536,256,true,0};
+        renderer.upload(*capture, previous.get(), capture->access, *persistence, {}, masks.get(), mapInputs(voiceView,false));
         renderer.draw(voiceView,0,false);
         auto voicePixels = renderer.readback();
         CHECK(voicePixels[0]==voiceColors[0] && voicePixels[1]==voiceColors[2] && voicePixels[2]==0xffcae14d);
         renderer.draw(voiceView,0,false,1,1,0,0,0.5f);
         CHECK(renderer.readback()[0]==0xfff9f5f1); // A footprint containing both voices.
         voiceView.voiceFilter=4;
+        renderer.draw(voiceView,0,false);
+        voicePixels = renderer.readback();
+        CHECK(voicePixels[0]==0xff402d16 && voicePixels[1]==voiceColors[2] && voicePixels[2]==0xffcae14d);
         renderer.draw(voiceView,0,false,1,1,0,0,0.5f);
         CHECK(renderer.readback()[0]==voiceColors[2]);
-        // GPU timestamps are consumed only in this fixture, never in the UI.
+        // The player polls only older GPU samples and never forces completion.
+        double gpuMs = -1;
+        for (unsigned i = 0; i < 32 && gpuMs < 0; ++i) {
+            gpuMs = device.beginTiming();
+            renderer.draw(voiceView,i % 2,false);
+            device.endTiming();
+            device.context->Flush(); // Only the offscreen fixture lacks Present.
+            Sleep(1);
+        }
+        CHECK(gpuMs >= 0);
+        device.resetTiming();
+        for (int i=0; i<8; ++i) {
+            CHECK(device.beginTiming() < 0);
+            device.endTiming();
+        }
+        // Measure the area shader separately from the presentation cache.
         for(float scale : {0.75f,0.01f}) {
             Microsoft::WRL::ComPtr<ID3D11Query> disjoint,begin,end;
             D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
             checkGpu(device.device->CreateQuery(&q,&disjoint)); q.Query=D3D11_QUERY_TIMESTAMP;
             checkGpu(device.device->CreateQuery(&q,&begin)); checkGpu(device.device->CreateQuery(&q,&end));
             device.context->Begin(disjoint.Get()); device.context->End(begin.Get());
-            for(unsigned repeat=0;repeat<16;++repeat) renderer.draw({Measurement::Data,true,false,false},0,false,960,540,0,0,scale);
+            for(unsigned repeat=0;repeat<16;++repeat)
+                CHECK(renderer.draw({Measurement::Data,true,false,false},0,false,960,540,float(repeat&1),0,scale));
             device.context->End(end.Get()); device.context->End(disjoint.Get()); device.context->Flush();
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{}; UINT64 a=0,b=0;
             const auto deadline=GetTickCount64()+10000;

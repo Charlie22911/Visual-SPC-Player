@@ -3,6 +3,26 @@
 #include <cmath>
 
 namespace visual_spc {
+SplitGeometry splitGeometry(ImVec2 available, float dpi, float gap) {
+    const bool horizontal = available.x >= 960 * dpi;
+    const float extent = std::max(2.f, (horizontal ? available.x : available.y) - gap);
+    const float first = std::floor(extent / 2);
+    if (horizontal) return {{first, available.y}, {extent-first, available.y}, true};
+    return {{available.x, first}, {available.x, extent-first}, false};
+}
+bool segmentButton(const char* label, bool selected, bool tab) {
+    ImGui::PushStyleColor(ImGuiCol_Text, selected ? IM_COL32(105,229,197,255) : IM_COL32(192,204,219,255));
+    ImGui::PushStyleColor(ImGuiCol_Button, tab ? IM_COL32(0,0,0,0) :
+        selected ? IM_COL32(23,61,58,255) : IM_COL32(32,40,53,255));
+    const bool pressed = ImGui::Button(label);
+    if (tab && selected) {
+        const auto start = ImGui::GetItemRectMin(), end = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled({start.x, end.y - 2*ImGui::GetStyle().FontScaleDpi},
+            end, IM_COL32(105,229,197,255));
+    }
+    ImGui::PopStyleColor(2);
+    return pressed;
+}
 WorkspaceGeometry workspaceGeometry(ImVec2 origin, ImVec2 size, float footerHeight, float dpi, SidebarState sidebar) {
     const float tab = 24 * dpi, gap = 8 * dpi;
     const float width = std::max(1.0f, size.x), height = std::max(1.0f, size.y);
@@ -26,7 +46,7 @@ std::string fitText(const std::string& text, float width) {
     }
     return text.substr(0, end) + "...";
 }
-void footerCell(const std::string& text, ImVec2 position, float width, bool right, ImU32 color) {
+void footerCell(const std::string& text, ImVec2 position, float width, bool right, ImU32 color, const std::string* detail = nullptr) {
     if (width <= 0) return;
     const auto shown = fitText(text, width);
     const auto end = ImVec2(position.x + width, position.y + ImGui::GetTextLineHeight());
@@ -34,7 +54,7 @@ void footerCell(const std::string& text, ImVec2 position, float width, bool righ
     draw->PushClipRect(position, end, true);
     draw->AddText(ImVec2(position.x + (right ? width - ImGui::CalcTextSize(shown.c_str()).x : 0), position.y), color, shown.c_str());
     draw->PopClipRect();
-    if (!text.empty() && ImGui::IsMouseHoveringRect(position, end)) ImGui::SetTooltip("%s", text.c_str());
+    if (!text.empty() && ImGui::IsMouseHoveringRect(position, end)) ImGui::SetTooltip("%s", detail && !detail->empty() ? detail->c_str() : text.c_str());
 }
 void drawFooter(const WorkspaceGeometry& layout, const FooterText& text) {
     const auto& style = ImGui::GetStyle();
@@ -49,7 +69,7 @@ void drawFooter(const WorkspaceGeometry& layout, const FooterText& text) {
     footerCell(text.inspection, ImVec2(p.x, p.y + pad), leftWidth, false, ImGui::GetColorU32(ImGuiCol_TextDisabled));
     footerCell(text.legend, ImVec2(p.x, p.y + pad + ImGui::GetTextLineHeightWithSpacing()), leftWidth, false, ImGui::GetColorU32(ImGuiCol_TextDisabled));
     footerCell(text.live, ImVec2(rightX, p.y + pad), rightWidth, true, IM_COL32(140, 255, 225, 255));
-    footerCell(text.performance, ImVec2(rightX, p.y + pad + ImGui::GetTextLineHeightWithSpacing()), rightWidth, true, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+    footerCell(text.performance, ImVec2(rightX, p.y + pad + ImGui::GetTextLineHeightWithSpacing()), rightWidth, true, ImGui::GetColorU32(ImGuiCol_TextDisabled), &text.detail);
     ImGui::SetCursorScreenPos(p); ImGui::Dummy(layout.footerSize);
 }
 bool pinButton(bool pinned) {

@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { voiceActivityColor, voiceActivityPalette, voiceColors } from '../src/aram/palettes';
 import { reduceRow, createReducedRow } from '../src/aram/metrics';
 import { composeBand, ReducedRowCache } from '../src/aram/waterfallRenderer';
 import { MemoryHistory } from '../src/aram/history';
@@ -33,4 +34,13 @@ test('sparse capture unions preserve shared BRR reads and echo', () => {
   expect(voiceMaskAt(result, 127)).toBe(256);
   expect(voiceMaskAt(result, 128)).toBe(129);
   expect(voiceMaskAt(result, 129)).toBe(0);
+});
+
+test('highlighting keeps other voices dimmed and leaves unassigned accesses distinguishable', () => {
+  expect(voiceActivityPalette(5 << 3, 1)).toEqual(voiceColors[0]);
+  const dim = voiceActivityPalette(4 << 3, 1);
+  expect(dim[1]).toBeGreaterThan(voiceActivityPalette(0)[1]);
+  expect(dim[1]).toBeLessThan(voiceColors[2][1]);
+  expect(voiceActivityPalette(2048, 1)).toEqual(voiceActivityPalette(2048));
+  expect(voiceActivityColor(4 << 3, 0, false, true, 'grayscale', 1)[1]).toBeGreaterThan(0);
 });

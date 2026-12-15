@@ -8,6 +8,7 @@ For the native Windows application, use the [Windows build guide](windows.md). T
 - pnpm as pinned by `packageManager` in `package.json`
 - CMake 3.20 or newer, Ninja, and a C/C++ compiler
 - Emscripten 3.1.6 or newer, with `emcmake` on PATH
+- Python 3.10 or newer for the embedded source archive
 - On Windows, WSL with the native and Emscripten toolchains
 
 The WebAssembly build uses C11 and C++17.
@@ -20,7 +21,9 @@ pnpm build
 pnpm dev
 ```
 
-The build compiles the core to `public/spc_core.wasm`, type-checks the application, and emits the static site into `dist/`. `pnpm dev` serves the source interface with the compiled WebAssembly file. Run `pnpm build:native` to rebuild only that file.
+The build compiles the playback core (`public/spc_core.wasm`) and two versions of the spectrogram analyser (`public/spc_spectrum.wasm` and `public/spc_spectrum_simd.wasm`). It then type-checks the application and emits the static site into `dist/`. To rebuild just the WebAssembly modules and embedded project source archive, run `pnpm build:native`.
+
+The spectrogram uses WebAssembly SIMD for windowing and stereo power calculations when the browser supports it. If SIMD is unavailable or the SIMD module fails to load or validate, the player uses the scalar analyser. Both versions are included in the offline cache and the standalone HTML file.
 
 Use `pnpm preview` or the dependency-free `node scripts/serve-dist.mjs` to serve an existing production build. These generated directories and files are excluded from Git.
 
@@ -31,7 +34,7 @@ emcmake cmake -S native -B native/build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build native/build-wasm
 ```
 
-The distribution's native source bundle contains `native/`, `scripts/build-wasm.mjs`, these instructions, provenance, and the project and component notices. Those files are sufficient to rebuild the core without the browser application sources.
+The emulator-only source download in About contains `native/`, `scripts/build-wasm.mjs`, these instructions, provenance, and the project and component notices. Those files are sufficient to rebuild the core without the browser application sources.
 
 ## Application and core checks
 
@@ -83,6 +86,7 @@ Screenshots and performance records go into ignored `artifacts/`, or into `SPC_A
 
 | Check | Coverage |
 | --- | --- |
+| `node scripts/web-parity-smoke.mjs` | Hosted and standalone spectrum, inactive worker shutdown, and fixed layout at desktop and phone sizes |
 | `test:browser` | User-gesture playback, track replacement, navigation, responsive layout, HTTP errors, and offline first playback |
 | `test:data-views` | Activity, Data, and Change density controls, known byte/bit pixels, voice colors, XOR, and saved settings |
 | `test:underlay-layout` | Stable plot geometry and inspection with Byte/Bit backgrounds at desktop, tablet, and phone sizes |
@@ -98,10 +102,10 @@ Phone-size browser checks emulate viewport and touch input. They do not establis
 pnpm build:release
 ```
 
-This runs the full build and places `Visual-SPC-Player.html` and `SHA256SUMS` in `release/v<package-version>/`. The HTML embeds all application assets, native build sources, and license texts. Run the relevant checks against that build before attaching the two files to a GitHub release. Source downloads come from the release's matching Git tag.
+This runs the full build and places `Visual-SPC-Player.html` and `SHA256SUMS` in `release/v<package-version>/`. The HTML embeds all application assets, the complete matching project source, and license texts. Run the relevant checks against that build before attaching the two files to a GitHub release. Source downloads come from the release's matching Git tag.
 
-The build workflow under `.github/workflows/` runs application, native, WebAssembly, protocol, parity, and browser checks and retains the generated HTML as a workflow artifact. It does not create tags, publish a release, or deploy the site.
+The build workflow under `.github/workflows/` runs application, native, WebAssembly, protocol, parity, and browser checks and retains the generated HTML as a workflow artifact. The separate **Deploy GitHub Pages** workflow publishes the hosted player when application changes reach `main`. Create GitHub releases separately from the branch build.
 
 Before distributing `dist/` or the HTML, check that the bundle contains no `.spc`, `.wav`, or `.pcm` files.
 
-The web build also uses Python 3 to generate the complete offline source ZIP. `pnpm build:native` builds both the SPC core and the fixed-memory spectrum analyser. Run it before the unit suite on a clean checkout. The spectrum renderer requires WebGL 2 with floating-point colour buffers for GPU acceleration; other browsers use the numeric Canvas fallback.
+Run `pnpm build:native` before the unit suite on a clean checkout. The GPU spectrum renderer requires WebGL 2 with floating-point color buffers. **Auto** uses the Canvas renderer when the GPU path is unavailable.

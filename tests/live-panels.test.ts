@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ACTIVITY_BYTES, ARAM_BYTES, SNAPSHOT_BYTES, STATE_BYTES, type Snapshot } from '../src/audio/protocol';
 import { VisualStream } from '../src/audio/visualStream';
+import { VoiceInspector } from '../src/player/VoiceInspector';
 import { DspPanel } from '../src/player/DspPanel';
 import { VoicesPanel } from '../src/player/VoicesPanel';
 
@@ -51,4 +52,26 @@ test.each([
   act(() => root.render(createElement(component, { stream, generation: 2, onError })));
   stream.publish(snapshot(1, 2));
   expect(container.querySelector(selector)?.textContent).toBe(expected[0]);
+});
+
+test('inspector follows the live voice envelope, source, BRR and pitch and clears on generation change', () => {
+  const stream = new VisualStream();
+  let location: number | undefined;
+  const props = { stream, generation: 1, selectedVoice: 0, onSelect() {}, onTrace() {}, onLocate(address: number) { location = address; }, onError(message: string) { throw new Error(message); } };
+  act(() => root.render(createElement(VoiceInspector, props)));
+  const sample = snapshot(1);
+  const state = new DataView(sample.payload, ARAM_BYTES + ACTIVITY_BYTES + 160);
+  state.setUint16(2, 0x1234, true);
+  state.setUint16(4, 2047, true);
+  state.setUint16(6, 0xbeef, true);
+  state.setUint8(8, 0xa);
+  stream.publish(sample);
+  expect([...container.querySelectorAll('dd')].map(node => node.textContent)).toEqual(['$0A', '$BEEF', '$1234', '$7FF']);
+  const meter = container.querySelector<HTMLElement>('.meter i')!;
+  expect(meter.style.width).toBe('100%');
+  act(() => container.querySelector<HTMLButtonElement>('.locate-brr')!.click());
+  expect(location).toBe(0xbeef);
+  act(() => root.render(createElement(VoiceInspector, { ...props, generation: 2 })));
+  expect(meter.style.width).toBe('0%');
+  expect(container.querySelector('dd')?.textContent).toBe('—');
 });

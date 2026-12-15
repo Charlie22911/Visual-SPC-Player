@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { browserLaunchOptions } from './browser-environment.mjs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { selectMemoryView, setLibraryOpen } from './browser-view-helpers.mjs';
+import { setAramOptionsOpen, selectMemoryView, setLibraryOpen } from './browser-view-helpers.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch(browserLaunchOptions);
 const errors = [];
@@ -54,6 +54,7 @@ try {
           await page.getByRole('button', { name: zoom, exact: true }).click();
           for (const seconds of geometry === 'Waterfall' ? [2, 5, 10] : [5]) {
             if (geometry === 'Waterfall') await page.getByLabel('Waterfall time span').selectOption(String(seconds));
+            await setAramOptionsOpen(page, true);
             const toggle = page.getByLabel(unit === 'bit' ? 'Show bits underneath' : 'Show bytes underneath');
             await toggle.uncheck(); await settle(page); const plain = await measure(page);
             await toggle.check(); await settle(page); const background = await measure(page);
@@ -75,6 +76,7 @@ try {
         }
       }
     }
+    await setAramOptionsOpen(page, true);
     await page.getByLabel('Show bits underneath').check();
     assert.equal(await page.locator('.legend').evaluate(legend => legend.title === legend.textContent), true,
       'The full legend remains available as a hover label when the fixed footer shortens it');

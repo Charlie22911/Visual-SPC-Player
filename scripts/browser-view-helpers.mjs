@@ -4,10 +4,17 @@ export async function selectMemoryView(page, mode) {
   const activity = voice || mode.startsWith('activity');
   await page.getByLabel('Memory measurement').selectOption(activity ? 'activity' : mode === 'density' ? 'density' : 'data');
   if (mode === 'density') return;
+  await setAramOptionsOpen(page, true);
   const group = page.locator(`[aria-label="${activity ? 'Activity' : 'Data'} representation"]`);
   await group.getByRole('button', { name: mode.endsWith('bits') ? 'Bit' : 'Byte', exact: true }).click();
+  if (!activity) await page.getByLabel('XOR changes only').setChecked(mode.startsWith('xor'));
+  await setAramOptionsOpen(page, false);
   if (activity) await page.getByLabel('Color activity by').selectOption(voice ? 'voice' : 'access');
-  else await page.getByLabel('XOR changes only').setChecked(mode.startsWith('xor'));
+}
+
+export async function setAramOptionsOpen(page, open) {
+  const toggle = page.getByRole('button', { name: 'ARAM view options', exact: true });
+  if ((await toggle.getAttribute('aria-expanded') === 'true') !== open) await toggle.click();
 }
 
 export async function setLibraryOpen(page, open) {

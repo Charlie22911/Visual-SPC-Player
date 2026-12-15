@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { browserLaunchOptions } from './browser-environment.mjs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { selectMemoryView, setLibraryOpen, installMemoryTools } from './browser-view-helpers.mjs';
+import { setAramOptionsOpen, selectMemoryView, setLibraryOpen, installMemoryTools } from './browser-view-helpers.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch(browserLaunchOptions);
 const errors = [];
@@ -84,7 +84,11 @@ try {
     for (const mode of modes) {
       await selectMemoryView(page, mode);
       let height;
-      if (mode.startsWith('activity')) await page.getByLabel(/^Show (bytes|bits) underneath$/).check();
+      if (mode.startsWith('activity')) {
+        await setAramOptionsOpen(page, true);
+        await page.getByLabel(/^Show (bytes|bits) underneath$/).check();
+        await setAramOptionsOpen(page, false);
+      }
       for (const seconds of [2, 5, 10]) {
         console.log('Rebuilding retained waterfall', name, mode, seconds + ' s');
         await page.getByLabel('Waterfall time span').selectOption(String(seconds));

@@ -85,5 +85,24 @@ int main() {
         io.AddMouseButtonEvent(0, true); CHECK(!symbolFrame(symbol));
         io.AddMouseButtonEvent(0, false); CHECK(symbolFrame(symbol));
     }
+    unsigned selection = 0;
+    std::array<uint8_t,128> state{};
+    auto inspectorFrame = [&] {
+        ImGui::NewFrame(); ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({240,600});
+        ImGui::Begin("Inspector", nullptr, ImGuiWindowFlags_NoDecoration);
+        visual_spc::drawVoiceInspector(state, selection);
+        ImGui::End(); ImGui::Render();
+    };
+    io.DisplaySize = {800,650};
+    inspectorFrame(); inspectorFrame();
+    io.AddMousePosEvent(64, 48); inspectorFrame();
+    io.AddMouseButtonEvent(0, true); inspectorFrame();
+    io.AddMouseButtonEvent(0, false); inspectorFrame();
+    CHECK(selection == 1);
+    state.fill(255); inspectorFrame();
+    CHECK(selection == 1);
+    io.AddMouseButtonEvent(0, true); inspectorFrame();
+    io.AddMouseButtonEvent(0, false); inspectorFrame();
+    CHECK(selection == 0);
     ImGui::DestroyContext();
 }

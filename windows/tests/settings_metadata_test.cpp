@@ -9,6 +9,33 @@ int main() {
     Settings settings;
     auto copy = parseSettings(serializeSettings(settings));
     CHECK(copy.mode == 0 && copy.volume == 0.8f && copy.seconds == 5);
+
+    CHECK(!copy.smoothPresentation);
+    settings.smoothPresentation = true;
+    CHECK(parseSettings(serializeSettings(settings)).smoothPresentation);
+    auto legacyPresentation = settingsJson(settings);
+    legacyPresentation["native"].erase("smoothPresentation");
+    CHECK(!parseSettings(legacyPresentation.dump()).smoothPresentation);
+    legacyPresentation["native"]["smoothPresentation"] = "yes";
+    bool invalidMode = false;
+    try { parseSettings(legacyPresentation.dump()); } catch (...) { invalidMode = true; }
+    CHECK(invalidMode);
+
+    CHECK(copy.displayDivisor == 1);
+    settings.rate = 0;
+    for (unsigned divisor : {2u, 3u, 4u}) {
+        settings.displayDivisor = divisor;
+        const auto exported = settingsJson(settings);
+        CHECK(exported["settings"]["visualizerRate"] == "display");
+        CHECK(parseSettings(exported.dump()).displayDivisor == divisor);
+    }
+    auto previousSettings = settingsJson(settings);
+    previousSettings["native"].erase("displayDivisor");
+    CHECK(parseSettings(previousSettings.dump()).displayDivisor == 1);
+    previousSettings["native"]["displayDivisor"] = 0;
+    bool invalidDivisor = false;
+    try { parseSettings(previousSettings.dump()); } catch (...) { invalidDivisor = true; }
+    CHECK(invalidDivisor);
     settings.mode = 1; settings.dataBits = true; settings.xorData = true; settings.waterfall = true;
     copy = parseSettings(serializeSettings(settings));
     CHECK(copy.mode == 1 && copy.dataBits && copy.xorData && copy.waterfall);

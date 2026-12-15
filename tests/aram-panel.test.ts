@@ -242,3 +242,25 @@ test('Map inspection reports exact bytes, interval accesses, and unavailable XOR
   act(() => root.render(createElement(AramPanel, { ...props, dataXor: true })));
   inspect(); expect(container.querySelector('.map-metric-inspector')!.textContent).toContain('$0001 · Baseline unavailable · Read');
 });
+
+test('View exposes secondary options and Escape returns focus to its button', () => {
+  act(() => root.render(createElement(AramPanel, setup())));
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label="ARAM view options"]')!;
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  act(() => trigger.click());
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  expect(container.querySelector('[aria-label="Map sampling"]')?.closest('[hidden]')).toBeNull();
+  act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(trigger);
+});
+
+test.each(['bit', 'byte'] as const)('Locate BRR centers the full %s tile and identifies the captured address', activityUnit => {
+  const props = { ...setup(), activityUnit, locator: { address: 0x5678 } };
+  act(() => root.render(createElement(AramPanel, props)));
+  const marker = container.querySelector<HTMLElement>('.brr-marker')!;
+  expect(marker.textContent).toContain('$5678');
+  expect(parseFloat(marker.style.left)).toBe(256);
+  expect(parseFloat(marker.style.top)).toBe(128);
+  expect(parseFloat(marker.style.width)).toBeGreaterThanOrEqual(10);
+});

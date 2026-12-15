@@ -31,7 +31,7 @@ MapRenderer::MapRenderer(ID3D11Device* device, ID3D11DeviceContext* context) : d
         checkGpu(device->CreateShaderResourceView(resource.Get(), &srv, &view));
     };
     buffer(24576, DXGI_FORMAT_R32_UINT, access_, inputs_[1]);
-    buffer(2048 * 4, DXGI_FORMAT_R32_FLOAT, entropy_, inputs_[3]);
+
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = 256; desc.Height = 20; desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -47,24 +47,41 @@ MapRenderer::MapRenderer(ID3D11Device* device, ID3D11DeviceContext* context) : d
 }
 void MapRenderer::upload(const HistoryRecord& current, const HistoryRecord* previous,
     const std::array<uint8_t, 24576>& access, const std::array<uint8_t, 65536>& persistence,
-    const std::vector<float>& entropy, const VoiceMasks* voices) {
+    const std::vector<float>& entropy, const VoiceMasks* voices, MapInputs inputs) {
+    lastDraw_.reset();
     ID3D11ShaderResourceView* empty[8]{}; context_->PSSetShaderResources(0, 8, empty);
-    context_->UpdateSubresource(current_.Get(), 0, nullptr, current.ram.data(), 256, 0);
-    context_->UpdateSubresource(previous_.Get(), 0, nullptr, previous ? previous->ram.data() : current.ram.data(), 256, 0);
-    context_->UpdateSubresource(persistence_.Get(), 0, nullptr, persistence.data(), 256, 0);
-    context_->UpdateSubresource(access_.Get(), 0, nullptr, access.data(), 0, 0);
-    std::array<float, 2048> values{};
-    if (entropy.size() > values.size()) throw std::runtime_error("Invalid entropy payload");
-    std::copy(entropy.begin(), entropy.end(), values.begin());
-    context_->UpdateSubresource(entropy_.Get(), 0, nullptr, values.data(), 0, 0);
-    if (voices) context_->UpdateSubresource(voices_.Get(), 0, nullptr, voices->data(), 256 * sizeof(uint16_t), 0);
+    if (inputs.ram) context_->UpdateSubresource(current_.Get(), 0, nullptr, current.ram.data(), 256, 0);
+    if (inputs.previous && previous) context_->UpdateSubresource(previous_.Get(), 0, nullptr, previous->ram.data(), 256, 0);
+    if (inputs.persistence) context_->UpdateSubresource(persistence_.Get(), 0, nullptr, persistence.data(), 256, 0);
+    if (inputs.access) context_->UpdateSubresource(access_.Get(), 0, nullptr, access.data(), 0, 0);
+    // Legacy shader fixtures still supply entropy. The player uses change density.
+    if (!entropy.empty()) {
+        std::array<float, 2048> values{};
+        if (entropy.size() > values.size()) throw std::runtime_error("Invalid entropy payload");
+        if (!entropy_) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = sizeof(values); desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            checkGpu(device_->CreateBuffer(&desc, nullptr, &entropy_));
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.Format = DXGI_FORMAT_R32_FLOAT; srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            srv.Buffer.NumElements = 2048;
+            checkGpu(device_->CreateShaderResourceView(entropy_.Get(), &srv, &inputs_[3]));
+        }
+        std::copy(entropy.begin(), entropy.end(), values.begin());
+        context_->UpdateSubresource(entropy_.Get(), 0, nullptr, values.data(), 0, 0);
+    }
+    if (inputs.voices && voices) context_->UpdateSubresource(voices_.Get(), 0, nullptr, voices->data(), 256 * sizeof(uint16_t), 0);
     previousValid_ = previous != nullptr;
 }
-void MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent, unsigned outputWidth, unsigned outputHeight, float originX, float originY, float cell, float cellY) {
+bool MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent, unsigned outputWidth, unsigned outputHeight, float originX, float originY, float cell, float cellY) {
     const bool area = outputWidth && outputHeight;
     const unsigned width = area ? outputWidth : (view.bits ? 1024 : 256), height = area ? outputHeight : (view.bits ? 512 : 256);
-    const float transform[4]{originX, originY, cell, cellY > 0 ? cellY : cell};
-    context_->UpdateSubresource(presentation_.Get(), 0, nullptr, transform, 0, 0);
+    const ShaderConfig config{static_cast<uint32_t>(view.measurement), view.bits, view.changesOnly, view.underlay,
+        std::min(palette, 4u), previousValid_, persistent, 0, 0, width, 0, 0, view.voiceActivity, view.voiceFilter, 0, 0};
+    const DrawKey key{config, {originX, originY, cell, cellY > 0 ? cellY : cell}, height, area};
+    if (lastDraw_ == key) return false;
+    lastDraw_.reset();
+    if (area) context_->UpdateSubresource(presentation_.Get(), 0, nullptr, key.transform.data(), 0, 0);
     if (width != width_ || height != height_) {
         context_->OMSetRenderTargets(0, nullptr, nullptr);
         output_.Reset(); targetView_.Reset(); target_.Reset();
@@ -77,8 +94,6 @@ void MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent
         checkGpu(device_->CreateShaderResourceView(target_.Get(), nullptr, &output_));
         width_ = width; height_ = height;
     }
-    const ShaderConfig config{static_cast<uint32_t>(view.measurement), view.bits, view.changesOnly, view.underlay,
-        std::min(palette, 4u), previousValid_, persistent, 0, 0, width, 0, 0, view.voiceActivity, view.voiceFilter, 0, 0};
     context_->UpdateSubresource(constants_.Get(), 0, nullptr, &config, 0, 0);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     context_->RSSetViewports(1, &viewport); context_->RSSetState(nullptr);
@@ -97,6 +112,8 @@ void MapRenderer::draw(const ViewConfig& view, unsigned palette, bool persistent
     voiceInput = nullptr; context_->PSSetShaderResources(9, 1, &voiceInput);
     ID3D11ShaderResourceView* empty[6]{}; context_->PSSetShaderResources(0, 6, empty);
     context_->OMSetRenderTargets(0, nullptr, nullptr);
+    lastDraw_ = key;
+    return true;
 }
 std::vector<uint32_t> MapRenderer::readback() {
     if (!target_) return {};

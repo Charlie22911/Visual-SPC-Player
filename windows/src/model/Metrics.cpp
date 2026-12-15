@@ -3,13 +3,30 @@
 #include <cmath>
 #include <stdexcept>
 namespace visual_spc {
+namespace {
+// Access planes are packed little-endian. Mask both partial bytes before
+// scanning the interior. Once all three kinds are present, the OR is final.
+unsigned bucketAccess(const Capture& record, unsigned begin, unsigned end) {
+    const unsigned first = begin >> 3, last = (end - 1) >> 3;
+    const unsigned left = 255u << (begin & 7), right = 255u >> (7 - ((end - 1) & 7));
+    const auto read = [&](unsigned i, unsigned mask) {
+        return (record.access[i] & mask ? 1u : 0u) |
+            (record.access[i + 8192] & mask ? 2u : 0u) |
+            (record.access[i + 16384] & mask ? 4u : 0u);
+    };
+    if (first == last) return read(first, left & right);
+    unsigned kinds = read(first, left) | read(last, right);
+    for (unsigned i = first + 1; kinds != 7 && i < last; ++i) kinds |= read(i, 255);
+    return kinds;
+}
+}
 std::pair<uint32_t, uint32_t> bucketRange(uint32_t start, uint32_t span, uint32_t columns, uint32_t x) {
     if (!columns || columns > span || !span || span > 65536 || start > 65536 - span || x >= columns)
         throw std::invalid_argument("Invalid address buckets");
     return {start + static_cast<uint32_t>(uint64_t(x) * span / columns),
         start + static_cast<uint32_t>(uint64_t(x + 1) * span / columns)};
 }
-Metrics::Metrics() {
+Metrics::Metrics(const AnalysisKernels& kernels) : kernels_(kernels) {
     for (unsigned i = 1; i <= 256; ++i) countLog_[i] = i * std::log2(i);
     for (unsigned i = 1; i < 256; ++i) {
         const double p = i / 256.0;
@@ -19,14 +36,12 @@ Metrics::Metrics() {
 std::vector<float> Metrics::entropy(const std::array<uint8_t, 65536>& ram, bool bits) const {
     std::vector<float> output(bits ? 2048 : 256);
     for (unsigned block = 0; block < 256; ++block) {
-        std::array<unsigned, 256> counts{};
-        std::array<unsigned, 8> bitCounts{};
-        for (unsigned a = block * 256; a < (block + 1) * 256; ++a) {
-            ++counts[ram[a]];
-            if (bits) for (unsigned lane = 0; lane < 8; ++lane) bitCounts[lane] += (ram[a] >> (7 - lane)) & 1;
-        }
-        if (bits) for (unsigned lane = 0; lane < 8; ++lane) output[lane * 256 + block] = binary_[bitCounts[lane]];
-        else {
+        if (bits) {
+            const auto bitCounts = kernels_.bits(ram.data() + block * 256, nullptr, 256);
+            for (unsigned lane = 0; lane < 8; ++lane) output[lane * 256 + block] = binary_[bitCounts.lanes[lane]];
+        } else {
+            std::array<unsigned, 256> counts{};
+            for (unsigned a = block * 256; a < (block + 1) * 256; ++a) ++counts[ram[a]];
             double sum = 0; for (const auto count : counts) sum += countLog_[count];
             output[block] = static_cast<float>(std::clamp(8 - sum / 256, 0.0, 8.0));
         }
@@ -67,31 +82,25 @@ ReducedRow Metrics::reduce(const HistoryRecord& record, const HistoryRecord* pre
             }
             continue;
         }
-        unsigned access = 0;
-        uint32_t byteSum = 0;
-        std::array<uint32_t, 8> bitSums{};
-        for (auto a = begin; a < end; ++a) {
-            const auto data = density ? (densityMask ? record.ram[a] != 0 : record.ram[a] != previous->ram[a])
-                : xorMode ? record.ram[a] ^ previous->ram[a] : record.ram[a];
-            if (config.measurement == Measurement::Activity) {
-                const unsigned mask = 1u << (a & 7);
-                const auto index = a >> 3;
-                access |= (record.access[index] & mask ? 1u : 0u) |
-                    (record.access[8192 + index] & mask ? 2u : 0u) |
-                    (record.access[16384 + index] & mask ? 4u : 0u);
-                if (mergedVoices) access |= static_cast<unsigned>((*mergedVoices)[a]) << 3;
-            }
-            if (config.bits) {
-                for (unsigned lane = 0; lane < 8; ++lane) bitSums[lane] += (data >> (7 - lane)) & 1;
-            } else byteSum += data;
+        const unsigned length = end - begin;
+        if (config.measurement == Measurement::Activity) {
+            unsigned access = bucketAccess(record, begin, end);
+            if (mergedVoices) access |= kernels_.voiceOr(mergedVoices->data() + begin, length) << 3;
+            for (unsigned lane = 0; lane < lanes; ++lane)
+                row.values[lane * config.columns + x] = static_cast<float>(access);
+            if (!config.underlay) continue;
         }
+        const auto* data = record.ram.data() + begin;
+        const auto* old = xorMode || (density && !densityMask) ? previous->ram.data() + begin : nullptr;
+        BitCounts sums{};
+        if (config.bits && !density) sums = kernels_.bits(data, old, length);
+        else sums.lanes[lanes - 1] = kernels_.sum(data, old, length, density);
         for (unsigned lane = 0; lane < lanes; ++lane) {
             const auto index = lane * config.columns + x;
-            const auto sum = config.bits ? bitSums[lane] : byteSum;
+            const auto sum = sums.lanes[lane];
             const auto mean = static_cast<float>(sum / count);
             if (config.measurement == Measurement::Activity) {
-                row.values[index] = static_cast<float>(access);
-                if (config.underlay) row.background[index] = mean;
+                row.background[index] = mean;
             } else {
                 row.values[index] = mean;
                 row.anyChange[index] = sum != 0;
@@ -136,8 +145,8 @@ ReducedRow Metrics::band(const History& history, const ViewConfig& config, doubl
         if (!record.continuous) continue;
         if (xorMode) {
             const auto* previous = history.previous(record); if (!previous) continue;
-            for (unsigned a = config.start; a < config.start + config.span; ++a)
-                masks->ram[a] |= record.ram[a] ^ previous->ram[a];
+            kernels_.merge(masks->ram.data() + config.start, record.ram.data() + config.start,
+                previous->ram.data() + config.start, config.span);
             last = &record; continue;
         }
         if (config.measurement != Measurement::Activity) { last = &record; continue; }

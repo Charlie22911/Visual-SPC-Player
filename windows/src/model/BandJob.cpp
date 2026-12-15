@@ -36,8 +36,10 @@ bool BandJob::step(const History& history, const Metrics& metrics, std::chrono::
             const auto* previous = current && changes ? history.previous(*current) : nullptr;
             if (!current || (changes && !previous)) { result_ = {}; done_ = true; return true; }
             const auto end = std::min<std::size_t>(count, offset_ + 4096);
-            if (changes) for (auto a = offset_; a < end; ++a) merged_->ram[a] |= current->ram[a] ^ previous->ram[a];
-            else for (auto a = offset_; a < end; ++a) merged_->access[a] |= current->access[a];
+            if (changes) metrics.kernels().merge(merged_->ram.data() + offset_, current->ram.data() + offset_,
+                previous->ram.data() + offset_, end - offset_);
+            else metrics.kernels().merge(merged_->access.data() + offset_, current->access.data() + offset_,
+                nullptr, end - offset_);
             offset_ = end;
             if (offset_ == count) {
                 if (voices_) mergeVoiceTrace(current->voiceTrace, *voices_);

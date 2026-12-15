@@ -104,9 +104,11 @@ const voiceMaskColors: Rgba[] = Array.from({ length: 256 }, (_, mask) => {
   if (active.length > 1) return [241, 245, 249, 255];
   return active[0];
 });
+const dimVoiceColors = voiceMaskColors.map(([r, g, b]): Rgba =>
+  [Math.round(r * .25), Math.round(g * .25), Math.round(b * .25), 255]);
 export const voiceActivityPalette = (kind: number, selected = 0) => {
-  if (selected) return kind & (selected << 3) ? voiceMaskColors[selected] : voiceMaskColors[0];
   const voices = (kind >>> 3) & 255;
+  if (selected && voices) return voices & selected ? voiceMaskColors[selected] : dimVoiceColors[voices];
   return voices ? voiceMaskColors[voices] : kind & 2048 ? [77, 225, 202, 255] as Rgba :
     kind & 7 ? [115, 129, 150, 255] as Rgba : voiceMaskColors[0];
 };
@@ -114,7 +116,7 @@ export const voiceActivityPalette = (kind: number, selected = 0) => {
 export function voiceActivityColor(kind: number, value: number, bits: boolean, underlay: boolean, preset: PalettePreset, selected: number): Rgba {
   const foreground = voiceActivityPalette(kind, selected);
   if (!underlay) return foreground;
-  const active = selected ? (kind & (selected << 3)) !== 0 : kind !== 0;
+  const active = kind !== 0;
   const background = bits ? bitPalette(false, preset) : bytePalette(value, preset);
   const high = bits ? bitPalette(true, preset) : background;
   const fraction = bits ? Math.max(0, Math.min(255, Math.round(value * 255))) / 255 : 0;

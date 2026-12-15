@@ -1,4 +1,5 @@
 #include "model/History.h"
+#include "model/MapPersistence.h"
 #include "model/Metrics.h"
 #include "model/BandJob.h"
 #include "test_check.h"
@@ -21,12 +22,21 @@ int main() {
     trace[1] = 0x102;
     CHECK(history.accept(*capture, trace));
     CHECK(history.present(1, 133));
+    auto held = std::make_unique<MapPersistence>();
+    CHECK(held->update(history, 133, 10));
+    CHECK(held->visible[0] == 2); // No access from a future capture.
+    CHECK(!held->update(history, 135, 10));
+    CHECK(held->update(history, 454, 10));
+    CHECK(held->visible[0] == 0);
+    CHECK(held->update(history, 454, 20));
+    CHECK(held->visible[0] == 2);
     Metrics metrics;
     const ViewConfig changes{Measurement::Data, false, true, false, 0, 1, 1};
     auto row = metrics.band(history, changes, 0, 300);
     CHECK(row.valid && row.values[0] == 255); // future A->B->A excluded
     CHECK(row.recordId == history.selected()->id);
     CHECK(history.present(1, 266));
+    CHECK(held->update(history, 266, 10) && held->visible[0] == 1);
     row = metrics.band(history, changes, 0, 300);
     CHECK(row.valid && row.values[0] == 255); // OR masks before reduction
     BandJob resumable(history, changes, 0, 300);
@@ -49,6 +59,11 @@ int main() {
     CHECK(history.accept(*capture));
     CHECK(history.selected()->generation == 1);
     CHECK(history.present(2, 0));
+    CHECK(held->update(history, 0, 10) && held->visible[0] == 1);
+    capture->sequence = 1; capture->nativeFrame = 130; capture->intervalBegin = 0;
+    capture->access.fill(0); capture->access.back() = 128; ++capture->discontinuity;
+    CHECK(history.accept(*capture) && history.present(2, 130));
+    CHECK(held->update(history, 130, 10) && held->visible[0] == 0 && held->visible.back() == 4);
     CHECK(history.selected()->generation == 2);
     CHECK(!history.previous(*history.selected()));
     std::array<uint8_t, 65536> ram{};

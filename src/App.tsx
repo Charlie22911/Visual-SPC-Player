@@ -25,6 +25,7 @@ import {
   type SavedLibrary,
 } from './library/storage';
 import { DspPanel } from './player/DspPanel';
+import { VoiceInspector } from './player/VoiceInspector';
 import { VoicesPanel } from './player/VoicesPanel';
 import { AboutPanel } from './player/AboutPanel';
 import { loadLibraryLayout, saveLibraryLayout } from './player/LibraryLayout';
@@ -46,6 +47,7 @@ import {
 import { getStandaloneAssets, isStandaloneBuild } from './standalone';
 import './app.css';
 
+type WorkspaceLayout = 'single' | 'analysis' | 'split';
 type Tab = 'aram' | 'voices' | 'dsp' | 'spectrogram' | 'track' | 'settings' | 'about';
 type ActiveLibrarySource =
   | { kind: 'directory'; name: string; handle: FileSystemDirectoryHandleLike }
@@ -64,7 +66,14 @@ export default function App() {
   const engine = useMemo(() => new SpcAudioEngine(), []);
   const visualStream = useMemo(() => new VisualStream(), []);
   const memoryHistory = useMemo(() => new MemoryHistory(), []);
-  const lastUiUpdate = useRef(0);
+  const clock = useRef<HTMLTimeElement>(null);
+  const clockSecond = useRef(0);
+  const updateClock = (frames: number) => {
+    const second = Math.floor(frames / 32000);
+    if (!clock.current || clockSecond.current === second) return;
+    clockSecond.current = second;
+    clock.current.textContent = formatTime(frames);
+  };
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const settingsInput = useRef<HTMLInputElement>(null);
@@ -117,12 +126,42 @@ export default function App() {
   );
   const [palette, setPalette] = useState<PalettePreset>(initialSettings.settings.palette);
   const [tab, setTab] = useState<Tab>('aram');
-  const traceVoices = tab === 'aram' && mode === 'activity' && activityColor === 'voice';
+  const [layout, setLayout] = useState<WorkspaceLayout>('single');
+  const [focus, setFocus] = useState(false);
+  const [selectedVoice, setSelectedVoice] = useState<number | null>(null);
+  const [locator, setLocator] = useState<{ address: number; voice: number; generation: number } | null>(null);
+  const selectVoice = (index: number | null) => {
+    setLocator(null);
+    setSelectedVoice(index);
+  };
+  const plotTab = tab === 'aram' || tab === 'spectrogram';
+  const analysisPage = plotTab || tab === 'voices' || tab === 'dsp';
+  const focused = focus && plotTab;
+  const split = plotTab && !focused && layout === 'split';
+  const showAram = tab === 'aram' || split;
+  const showSpectrum = tab === 'spectrogram' || split;
+  const traceVoices = showAram && mode === 'activity' && activityColor === 'voice';
+  const chooseLayout = (value: WorkspaceLayout | 'focus') => {
+    if (!plotTab && (value === 'split' || value === 'focus')) setTab('aram');
+    if (value === 'focus') { setFocus(true); return; }
+    if (value === 'split' && waterfallSeconds !== spectrum.seconds) {
+      if (tab === 'spectrogram') setWaterfallSeconds(spectrum.seconds);
+      else setSpectrum({ ...spectrum, seconds: waterfallSeconds });
+      setSettingsSaveStatus('');
+    }
+    setLayout(value);
+  };
+  useEffect(() => {
+    if (!focused) return;
+    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setFocus(false); };
+    window.addEventListener('keydown', exit);
+    return () => window.removeEventListener('keydown', exit);
+  }, [focused]);
   const [playing, setPlaying] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [audibleFrame, setAudibleFrame] = useState(0);
   const [volume, setVolume] = useState(initialSettings.settings.volume);
+  const previousVolume = useRef(volume || 1);
   const [error, setError] = useState('');
   const [libraryName, setLibraryName] = useState('No library selected');
   const [folder, setFolder] = useState('');
@@ -213,23 +252,34 @@ export default function App() {
       if (!next || next.requestId !== expectedRequest.current || next.generation !== expectedGeneration.current) return;
       lastSequence.current = next.sequence;
       memoryHistory.accept(next, presentation.discontinuities);
+      const firstFrame = visualStream.latest === null;
       visualStream.publish(next);
-      // Only the transport and general UI are throttled. All live visual
-      // panels paint directly from the stream above at the chosen cadence.
-      if (now - lastUiUpdate.current < 100) return;
-      lastUiUpdate.current = now;
-      setSnapshot(next);
-      setAudibleFrame(next.audibleFrame);
+      // The plots consume the stream directly. React only needs the transition
+      // out of the empty state, even with a large library mounted.
+      if (firstFrame) setSnapshot(next);
     };
     animationFrame.current = requestAnimationFrame(present);
+    let lastPlaying: boolean | undefined;
+    let lastDrops = 0;
+    let lastStatus: EngineState = 'idle';
     const offState = engine.on('state', (event) => {
       if (expectedGeneration.current && event.generation !== expectedGeneration.current) return;
-      setPlaying(event.playing);
-      setAudibleFrame(event.audibleFrame);
-      setDroppedSnapshots(event.droppedSnapshots);
+      if (lastPlaying !== event.playing || webState.current.playing !== event.playing) {
+        lastPlaying = event.playing;
+        setPlaying(event.playing);
+      }
+      updateClock(event.audibleFrame);
+      if (lastDrops !== event.droppedSnapshots) {
+        lastDrops = event.droppedSnapshots;
+        setDroppedSnapshots(lastDrops);
+      }
     });
     const offError = engine.on('error', (event) => setError(event.message));
-    const offStatus = engine.on('status', (event) => setEngineStatus(event.state));
+    const offStatus = engine.on('status', (event) => {
+      if (lastStatus === event.state) return;
+      lastStatus = event.state;
+      setEngineStatus(lastStatus);
+    });
     const offline = () => setOfflineReady(true);
     const update = () => setUpdateAvailable(true);
     window.addEventListener('spc-offline-ready', offline);
@@ -456,6 +506,7 @@ export default function App() {
       setWaterfallTemporal(imported.waterfallTemporal);
       setWaterfallTemporalMs(imported.waterfallTemporalMs);
       setSpectrum(imported.spectrum);
+      if (layout === 'split' && imported.waterfallSeconds !== imported.spectrum.seconds) setLayout('single');
       setHz(imported.visualizerRate);
       setPalette(imported.palette);
       setActivityPersistence(imported.activityPersistence);
@@ -544,14 +595,13 @@ export default function App() {
       setSnapshot(null);
       visualStream.latest = null;
       presentation.clear();
-      lastUiUpdate.current = 0;
+      updateClock(0);
       expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display', traceVoices);
       setMetadata(nextMetadata);
       retryEntry.current = null;
       setSelectedId(entry.id);
       setLoaded(true);
       setPlaying(true);
-      setAudibleFrame(0);
     } catch (caught) {
       if (engine.isCurrentLoad(loadId)) {
         retryEntry.current = entry;
@@ -592,11 +642,14 @@ export default function App() {
   ];
 
   return (
-    <div className="app-shell">
+    <div className={focused ? 'app-shell focus-mode' : 'app-shell'}>
       <header className="topbar">
+        <button className="library-toggle" aria-controls="player-library" aria-expanded={libraryLayout.open} aria-label={libraryLayout.open ? 'Collapse library' : 'Expand library'} title={libraryLayout.open ? 'Collapse library' : 'Expand library'} onClick={() => setLibraryLayout(value => ({ ...value, open: !value.open }))}><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="1.6" d="M3 7h7l2 2h9v11H3zM3 7V4h7l2 3" /></svg></button>
         <div className="transport">
           <button className="symbol-button" aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause (Space)' : 'Play (Space)'} onClick={() => {
             if (!loaded) {
+              setFocus(false);
+              setLibraryLayout(value => ({ ...value, open: true }));
               openFileInput();
               return;
             }
@@ -611,11 +664,27 @@ export default function App() {
               setSnapshot(null);
               visualStream.latest = null;
               presentation.clear();
-              lastUiUpdate.current = 0;
+              updateClock(0);
               expectedRequest.current = engine.setView('activity', hz === 'display' ? 60 : hz, hz === 'display', traceVoices);
             }).catch((caught) => setError(caught instanceof Error ? caught.message : String(caught)));
           }} disabled={!loaded}><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="2" d="M5 8a8 8 0 1 1-1 7M5 3v6h6" /></svg></button>
-          <label className="volume" title={`Volume: ${Math.round(volume * 100)}%`}><span className="sr-only">Volume</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3z" /><path fill="none" stroke="currentColor" strokeWidth="1.7" d={volume > 0 ? 'M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14' : 'm16 9 6 6m0-6-6 6'} /></svg>
+          <time ref={clock}>00:00</time>
+        </div>
+        <div className="now-playing" title={[loading ? 'Loading…' : '', loading ? pendingTitle : metadata?.title, metadata?.game].filter(Boolean).join(' · ')}>
+          <span className="eyebrow">{loading ? 'Loading' : engineStatus === 'failed' ? 'Audio failed' : engineStatus === 'interrupted' ? 'Audio interrupted' : loaded ? (playing ? 'Playing' : 'Paused') : 'Ready'}</span>
+          <strong>{loading ? pendingTitle || 'Loading SPC file…' : metadata?.title || 'Choose an SPC file'}</strong>
+          <span>{metadata?.game || libraryName}</span>
+        </div>
+        <div className="volume">
+          <button className="symbol-button" aria-label={volume ? 'Mute' : 'Unmute'} title={volume ? 'Mute' : 'Unmute'}
+            onClick={() => {
+              if (volume) previousVolume.current = volume;
+              setVolume(volume ? 0 : previousVolume.current);
+              setSettingsSaveStatus('');
+            }}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3z" /><path fill="none" stroke="currentColor" strokeWidth="1.7" d={volume > 0 ? 'M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14' : 'm16 9 6 6m0-6-6 6'} /></svg>
+          </button>
+          <label title={`Volume: ${Math.round(volume * 100)}%`}><span className="sr-only">Volume</span>
             <input
               type="range"
               min="0"
@@ -629,13 +698,8 @@ export default function App() {
               }}
             />
           </label>
-          <time>{formatTime(audibleFrame)}</time>
         </div>
-        <div className="now-playing" title={[loading ? 'Loading…' : '', loading ? pendingTitle : metadata?.title, metadata?.game].filter(Boolean).join(' · ')}>
-          <span className="eyebrow">{loading ? 'Loading' : engineStatus === 'failed' ? 'Audio failed' : engineStatus === 'interrupted' ? 'Audio interrupted' : loaded ? (playing ? 'Playing' : 'Paused') : 'Ready'}</span>
-          <strong>{loading ? pendingTitle || 'Loading SPC file…' : metadata?.title || 'Choose an SPC file'}</strong>
-          <span>{metadata?.game || libraryName}</span>
-        </div>
+        {focused && <button className="exit-focus" onClick={() => setFocus(false)}>Exit focus</button>}
       </header>
 
       <div className="status-banners">
@@ -772,19 +836,62 @@ export default function App() {
             )}
           </div>
         </aside>
-        <button className="library-toggle" aria-controls="player-library" aria-expanded={libraryLayout.open} aria-label={libraryLayout.open ? 'Collapse library' : 'Expand library'} title={libraryLayout.open ? 'Collapse library' : 'Expand library'} onClick={() => setLibraryLayout(value => ({ ...value, open: !value.open }))}><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" strokeWidth="1.6" d="M3 7h7l2 2h9v11H3zM3 7V4h7l2 3" /></svg><span aria-hidden="true">{libraryLayout.open ? '‹' : '›'}</span></button>
 
         <main className="main-panel">
-          <nav className="view-tabs" aria-label="Player views">
-            {tabs.map(([value, label]) => (
-              <button key={value} onClick={() => setTab(value)} className={tab === value ? 'active' : ''} aria-pressed={tab === value}>{label}</button>
-            ))}
-          </nav>
-          <div className={`view-content${tab === 'aram' || tab === 'spectrogram' ? ' aram-view-content' : ''}`}>
-            {tab === 'aram' && <AramPanel activityColor={activityColor} onActivityColorChange={value => { setActivityColor(value); setSettingsSaveStatus(''); }} footerTarget={footerTarget} mapSampling={mapSampling} onMapSamplingChange={next => { setMapSampling(next); setSettingsSaveStatus(''); }} waterfallSampling={waterfallSampling} onWaterfallSamplingChange={next => { setWaterfallSampling(next); setSettingsSaveStatus(''); }} waterfallTemporal={waterfallTemporal} onWaterfallTemporalChange={next => { setWaterfallTemporal(next); setSettingsSaveStatus(''); }} waterfallTemporalMs={waterfallTemporalMs} onWaterfallTemporalMsChange={next => { setWaterfallTemporalMs(next); setSettingsSaveStatus(''); }} activityUnit={activityUnit} onActivityUnitChange={(next) => { setActivityUnit(next); setSettingsSaveStatus(''); }} mode={mode} onModeChange={(next) => { setMode(next); setSettingsSaveStatus(''); }} dataUnit={dataUnit} dataXor={dataXor} entropyUnit={entropyUnit} onDataUnitChange={(next) => { setDataUnit(next); setSettingsSaveStatus(''); }} onDataXorChange={(next) => { setDataXor(next); setSettingsSaveStatus(''); }} onEntropyUnitChange={(next) => { setEntropyUnit(next); setSettingsSaveStatus(''); }} geometry={geometry} onGeometryChange={(next) => { setGeometry(next); setSettingsSaveStatus(''); }} waterfallSeconds={waterfallSeconds} onWaterfallSecondsChange={(next) => { setWaterfallSeconds(next); setSettingsSaveStatus(''); }} activityByteBackground={activityByteBackground} onActivityByteBackgroundChange={(next) => { setActivityByteBackground(next); setSettingsSaveStatus(''); }} history={memoryHistory} playing={playing} snapshot={snapshot} stream={visualStream} generation={expectedGeneration.current} palette={palette} activityPersistence={activityPersistence} activityPersistenceMilliseconds={activityPersistenceMilliseconds} refreshRate={hz} displayHz={detectedDisplayHz} />}
-            {tab === 'voices' && <VoicesPanel stream={visualStream} generation={expectedGeneration.current} onError={setError} />}
-            {tab === 'dsp' && <DspPanel stream={visualStream} generation={expectedGeneration.current} onError={setError} />}
-            {tab === 'spectrogram' && <SpectrogramPanel engine={engine} settings={spectrum} onSettingsChange={next => { setSpectrum(next); setSettingsSaveStatus(''); }} refreshRate={hz} displayHz={detectedDisplayHz} footerTarget={footerTarget} />}
+          <div className="workspace-nav">
+            <nav className="view-tabs" aria-label="Player views">
+              {tabs.map(([value, label]) => (
+                <button key={value} onClick={() => setTab(value)} className={tab === value ? 'active' : ''} aria-pressed={tab === value}>{label}</button>
+              ))}
+            </nav>
+            {analysisPage && <label className="layout-choice">
+              <span>Layout</span>
+              <select aria-label="Workspace layout" value={focused ? 'focus' : layout}
+                onChange={event => chooseLayout(event.target.value as WorkspaceLayout | 'focus')}>
+                <option value="single">Single</option>
+                <option value="analysis">Analysis</option>
+                <option value="split">Split</option>
+                <option value="focus">Focus</option>
+              </select>
+            </label>}
+          </div>
+          <div className={`view-content${plotTab || (analysisPage && layout === 'analysis') ? ' aram-view-content' : ''}`} data-layout={focused ? 'focus' : layout}>
+            {showAram && <AramPanel
+              locator={locator?.generation === expectedGeneration.current && locator.voice === selectedVoice ? locator : null}
+              selectedVoice={selectedVoice} onSelectVoice={selectVoice}
+              activityColor={activityColor} onActivityColorChange={value => { setActivityColor(value); setSettingsSaveStatus(''); }}
+              footerTarget={footerTarget}
+              mapSampling={mapSampling} onMapSamplingChange={next => { setMapSampling(next); setSettingsSaveStatus(''); }}
+              waterfallSampling={waterfallSampling} onWaterfallSamplingChange={next => { setWaterfallSampling(next); setSettingsSaveStatus(''); }}
+              waterfallTemporal={waterfallTemporal} onWaterfallTemporalChange={next => { setWaterfallTemporal(next); setSettingsSaveStatus(''); }}
+              waterfallTemporalMs={waterfallTemporalMs} onWaterfallTemporalMsChange={next => { setWaterfallTemporalMs(next); setSettingsSaveStatus(''); }}
+              activityUnit={activityUnit} onActivityUnitChange={(next) => { setActivityUnit(next); setSettingsSaveStatus(''); }}
+              mode={mode} onModeChange={(next) => { setMode(next); setSettingsSaveStatus(''); }}
+              dataUnit={dataUnit} dataXor={dataXor} entropyUnit={entropyUnit}
+              onDataUnitChange={(next) => { setDataUnit(next); setSettingsSaveStatus(''); }}
+              onDataXorChange={(next) => { setDataXor(next); setSettingsSaveStatus(''); }}
+              onEntropyUnitChange={(next) => { setEntropyUnit(next); setSettingsSaveStatus(''); }}
+              geometry={geometry} onGeometryChange={(next) => { setGeometry(next); setSettingsSaveStatus(''); }}
+              waterfallSeconds={waterfallSeconds} onWaterfallSecondsChange={(next) => { setWaterfallSeconds(next); if (split) setSpectrum({ ...spectrum, seconds: next }); setSettingsSaveStatus(''); }}
+              activityByteBackground={activityByteBackground} onActivityByteBackgroundChange={(next) => { setActivityByteBackground(next); setSettingsSaveStatus(''); }}
+              history={memoryHistory} playing={playing} snapshot={snapshot} stream={visualStream} generation={expectedGeneration.current} palette={palette}
+              activityPersistence={activityPersistence} activityPersistenceMilliseconds={activityPersistenceMilliseconds}
+              refreshRate={hz} displayHz={detectedDisplayHz} />}
+            {tab === 'voices' && <VoicesPanel selectedVoice={selectedVoice} onSelect={selectVoice} stream={visualStream} generation={expectedGeneration.current} onError={setError} />}
+            {tab === 'dsp' && <DspPanel selectedVoice={selectedVoice} stream={visualStream} generation={expectedGeneration.current} onError={setError} />}
+            {showSpectrum && <SpectrogramPanel engine={engine} settings={spectrum} onSettingsChange={next => { setSpectrum(next); if (split) setWaterfallSeconds(next.seconds); setSettingsSaveStatus(''); }} refreshRate={hz} displayHz={detectedDisplayHz} footerTarget={footerTarget} />}
+            {analysisPage && layout === 'analysis' && !focused && (
+              <VoiceInspector stream={visualStream} generation={expectedGeneration.current} onError={setError}
+                selectedVoice={selectedVoice} onSelect={selectVoice}
+                onLocate={address => {
+                  if (selectedVoice === null) return;
+                  setLocator({ address, voice: selectedVoice, generation: expectedGeneration.current });
+                  setGeometry('map'); setTab('aram'); setSettingsSaveStatus('');
+                }}
+                onTrace={traceVoices ? undefined : () => {
+                  setMode('activity'); setActivityColor('voice'); setTab('aram'); setSettingsSaveStatus('');
+                }} />
+            )}
             {tab === 'about' && <AboutPanel />}
             {tab === 'track' && (
               <section className="detail-panel track-detail">
@@ -907,14 +1014,14 @@ export default function App() {
         </main>
       </div>
       <footer className="app-footer">
-        <div id="visual-footer-detail" ref={setFooterTarget} className="footer-detail">
+        <div id="visual-footer-detail" ref={setFooterTarget} className={split ? 'footer-detail split-footer' : 'footer-detail'}>
           {tab !== 'aram' && tab !== 'spectrogram' && <span className="footer-inspection" title="Local SPC700 / S-DSP state">SPC700 / S-DSP</span>}
         </div>
         <div className="footer-summary" title={`${loaded ? playing ? 'Playing' : 'Paused' : 'Ready'} · ${effectiveHz} Hz target · ${detectedDisplayHz ?? 'Measuring'} Hz display · ${droppedSnapshots} snapshot buffer drops`}>
           <span className={playing ? 'live-status' : ''}>{loaded ? playing ? 'Playing' : 'Paused' : 'Ready'}</span><span>{hz === 'display' ? 'Display' : effectiveHz + ' Hz'}{detectedDisplayHz ? ` · ${detectedDisplayHz} Hz display` : ''}</span>
         </div>
       </footer>
-      {byteRefreshMonitor && <ByteRefreshDiagnostics monitor={byteRefreshMonitor} mode={renderingMode({ mode, activityUnit, dataUnit, dataXor, entropyUnit })} geometry={geometry} target={hz} buildId={standaloneAssets?.buildId} hidden={tab !== 'aram'} />}
+      {byteRefreshMonitor && <ByteRefreshDiagnostics monitor={byteRefreshMonitor} mode={renderingMode({ mode, activityUnit, activityColor, dataUnit, dataXor, entropyUnit })} geometry={geometry} target={hz} buildId={standaloneAssets?.buildId} hidden={!showAram} />}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { setLiveText, subscribeLiveState, type LiveStateProps } from './liveStat
 
 const hex = Array.from({ length: 256 }, (_, value) => value.toString(16).toUpperCase().padStart(2, '0'));
 
-export function DspPanel({ stream, generation, onError }: LiveStateProps) {
+export function DspPanel({ stream, generation, onError, selectedVoice }: LiveStateProps & { selectedVoice?: number | null }) {
   const root = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const values = root.current!.querySelectorAll<HTMLElement>('.dsp-cell strong');
@@ -21,7 +21,7 @@ export function DspPanel({ stream, generation, onError }: LiveStateProps) {
       </div>
       <div className="dsp-matrix">
         {Array.from({ length: 128 }, (_, address) => (
-          <div className="dsp-cell" key={address} title={'Register $' + address.toString(16).toUpperCase().padStart(2, '0')}>
+          <div className={Math.floor(address / 16) === selectedVoice && address % 16 < 10 ? 'dsp-cell selected' : 'dsp-cell'} key={address} title={'Register $' + address.toString(16).toUpperCase().padStart(2, '0')}>
             <span>{'$' + address.toString(16).toUpperCase().padStart(2, '0')}</span>
             <strong>00</strong>
           </div>

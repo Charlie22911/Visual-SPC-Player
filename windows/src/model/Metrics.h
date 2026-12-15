@@ -1,5 +1,6 @@
 #pragma once
 #include "History.h"
+#include "AnalysisKernels.h"
 #include "VoiceTrace.h"
 #include <utility>
 #include <vector>
@@ -22,6 +23,7 @@ struct ReducedRow {
 };
 std::pair<uint32_t, uint32_t> bucketRange(uint32_t start, uint32_t span, uint32_t columns, uint32_t column);
 class Metrics {
+    const AnalysisKernels kernels_;
     std::array<double, 257> countLog_{};
     std::array<float, 257> binary_{};
     using RowKey = std::tuple<uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, Measurement, bool, bool, bool, bool>;
@@ -30,7 +32,8 @@ class Metrics {
     mutable std::size_t cacheBytes_ = 0;
     const ReducedRow& cached(const HistoryRecord&, const HistoryRecord*, const ViewConfig&) const;
 public:
-    Metrics();
+    explicit Metrics(const AnalysisKernels& kernels = analysisKernels());
+    const AnalysisKernels& kernels() const noexcept { return kernels_; }
     std::vector<float> entropy(const std::array<uint8_t, 65536>& ram, bool bits) const;
     ReducedRow reduce(const HistoryRecord&, const HistoryRecord*, const ViewConfig&, const VoiceMasks* mergedVoices = nullptr, bool densityMask = false) const;
     ReducedRow band(const History&, const ViewConfig&, double begin, double end) const;

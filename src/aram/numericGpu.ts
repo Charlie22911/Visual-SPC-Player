@@ -64,10 +64,10 @@ vec3 colorCell(Cell cell) {
     vec3 fg=palette(3,float(kind&7));
     if(voiceMode!=0) {
       int voiceMask=(kind>>3)&255;
-      if(voiceFilter!=0) kind=(voiceMask&voiceFilter)!=0?voiceFilter:0;
-      if(voiceFilter!=0) fg=palette(4,float(kind));
-      else if(voiceMask!=0) fg=palette(4,float(voiceMask));
-      else fg=palette(5,(kind&2048)!=0?2.:kind!=0?1.:0.);
+      if(voiceMask==0) fg=palette(5,(kind&2048)!=0?2.:kind!=0?1.:0.);
+      else if(voiceFilter==0) fg=palette(4,float(voiceMask));
+      else if((voiceMask&voiceFilter)!=0) fg=palette(4,float(voiceFilter));
+      else fg=floor(palette(4,float(voiceMask))*255.*.25+.5)/255.;
     }
     if(underlay==0) return fg;
     vec3 bg=palette(bits!=0?1:0,cell.background*(bits!=0?255.:1.));

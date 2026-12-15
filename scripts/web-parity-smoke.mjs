@@ -28,7 +28,9 @@ try{
   await page.getByRole('button',{name:'Spectrogram',exact:true}).click();
   await page.waitForFunction(()=>window.playerRuntime().spectrumStats().active&&window.playerRuntime().spectrumStats().analysed>20,{timeout:15000});
   await page.getByLabel('Spectrogram preset').selectOption('frequency');
+  await page.getByRole('button',{name:'Spectrogram view options'}).click();
   await page.getByLabel('Spectrogram sampling').selectOption('area');
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(700);
   assert.equal(await page.locator('.spectrum-plot canvas').count(),1);
   const before=await page.evaluate(()=>window.playerRuntime().spectrumStats());
@@ -61,7 +63,8 @@ try{
  await page.getByRole('button',{name:'Spectrogram',exact:true}).click();
  await page.waitForFunction(()=>window.playerRuntime().spectrumStats().analysed>10,{timeout:15000});
  const embedded=await page.evaluate(()=>window.__SPC_STANDALONE_ASSETS__);
- assert(embedded.spectrumWasmBase64.length>1000&&embedded.projectSourceBase64.length>100000);assert.deepEqual(network,[]);
+ assert(embedded.spectrumWasmBase64.length>1000&&embedded.spectrumSimdWasmBase64.length>1000&&embedded.projectSourceBase64.length>100000);
+ assert.equal(await page.evaluate(()=>window.playerRuntime().spectrumStats().kernel),'simd');assert.deepEqual(network,[]);
  await context.close();assert.deepEqual(failures,[]);
  await writeFile(artifactPath('web-parity-report.json'),JSON.stringify(report,null,2));console.log('Hosted/mobile/portable spectrum, inactive lifecycle and fixed-layout checks passed');
 }finally{await browser.close();}

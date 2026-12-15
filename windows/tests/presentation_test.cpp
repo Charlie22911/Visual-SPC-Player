@@ -1,7 +1,26 @@
 #include "model/PresentationState.h"
+#include "model/FrameTiming.h"
 #include "test_check.h"
 using namespace visual_spc;
 int main() {
+    FrameTiming timing;
+    for (int i = 0; i < 60; ++i) timing.record({1000.0 / 60, 2, 12, 0.5, 3}, 60);
+    CHECK(timing.summary.samples == 60 && timing.summary.late == 0);
+    CHECK(timing.summary.gpu == 3 && timing.summary.cpu == 2 && timing.summary.wait == 12);
+    CHECK(std::abs(timing.summary.p95 - 1000.0 / 60) < 0.01);
+    for (int i = 0; i < 25; ++i) {
+        timing.record({32, 2, 29, 0.5, -1}, 60);
+        timing.record({8, 1, 6, 0.5, -1}, 60);
+    }
+    CHECK(timing.summary.late == 25 && timing.summary.p95 == 32 && timing.summary.gpu < 0);
+    timing.record({33.33, 2, 30, 0.5, 1}, 30);
+    CHECK(timing.summary.samples == 0);
+    timing.reset();
+    for(int i=0;i<30;++i) timing.record({34, 2, 31, 0.5, i == 0 ? 2.0 : -1.0}, 30);
+    CHECK(timing.summary.samples == 30 && timing.summary.late == 0 && timing.summary.gpu == 2);
+    timing.reset();
+    for (int i=0;i<10;++i) timing.record({100, 1, 0, 0.25, -1}, effectiveDrawRate(60,false));
+    CHECK(timing.summary.targetHz == 10 && timing.summary.late == 0);
     PlaybackIntent intent;
     intent.request(1, true); intent.complete(1, false);
     CHECK(!intent.playing()); // Failed replacement preserves paused playback.
@@ -55,4 +74,21 @@ int main() {
     CHECK(zoom == 0.01f);
     CHECK(effectiveDrawRate(240, false) == 10);
     CHECK(effectiveDrawRate(240, true) == 240);
+
+    const auto display = framePacing(240000, 1001, 0, 1);
+    CHECK(display.syncInterval == 1 && display.numerator == 240000 && display.denominator == 1001);
+    for (unsigned divisor : {2u, 3u, 4u}) {
+        const auto divided = framePacing(144, 1, 0, divisor);
+        CHECK(divided.syncInterval == divisor && divided.rate() == 144.0 / divisor);
+    }
+    const auto fixed = framePacing(240, 1, 60, 1);
+    CHECK(fixed.syncInterval == 4 && fixed.rate() == 60.0);
+    const auto fractional = framePacing(60000, 1001, 30, 1);
+    CHECK(fractional.syncInterval == 2 && fractional.numerator == 60000 && fractional.denominator == 2002);
+    const auto inexact = framePacing(144, 1, 60, 1);
+    CHECK(inexact.syncInterval == 0 && inexact.rate() == 60.0);
+    CHECK(framePacing(240, 1, 30, 1).syncInterval == 0); // DXGI supports intervals through four.
+    CHECK(nextFrameDeadline(1000, 100, 1020) == 1100);
+    CHECK(nextFrameDeadline(1000, 100, 1100) == 1200);
+    CHECK(nextFrameDeadline(1000, 100, 1450) == 1550);
 }

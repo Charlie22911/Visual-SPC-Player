@@ -81,6 +81,27 @@ Result render(SidebarState& state, bool waterfall = false, int mode = 0, bool se
 }
 }
 int main() {
+    WorkspaceMode mode;
+    CHECK(!mode.spectrumVisible(0) && mode.spectrumVisible(3));
+    mode.choose(Layout::Split);
+    CHECK(mode.spectrumVisible(0) && mode.aramVisible(3));
+    CHECK(!mode.spectrumVisible(2) && !mode.aramVisible(1));
+    mode.choose(Layout::Focus);
+    CHECK(!mode.spectrumVisible(0) && !mode.aramVisible(3));
+    mode.exitFocus();
+    CHECK(mode.spectrumVisible(0));
+    mode.choose(Layout::Analysis);
+    CHECK(mode.inspect(0) && mode.inspect(1) && mode.inspect(2) && !mode.inspect(5));
+    for (float dpi : {1.f, 1.5f, 2.f, 3.f}) {
+        for (float width : {590.f, 960.f, 1680.f}) {
+            const auto area = ImVec2(width*dpi, 410*dpi);
+            const auto panes = splitGeometry(area, dpi, 8*dpi);
+            CHECK(panes.first.x >= 270*dpi && panes.first.y >= 190*dpi);
+            CHECK(panes.second.x + panes.first.x * panes.horizontal + 8*dpi * panes.horizontal <= area.x);
+            CHECK(panes.second.y + panes.first.y * !panes.horizontal + 8*dpi * !panes.horizontal <= area.y);
+            CHECK(panes.horizontal == (width >= 960.f));
+        }
+    }
     ImGui::CreateContext();
     auto& io = ImGui::GetIO(); io.IniFilename = nullptr; io.DeltaTime = 1.0f / 60;
     CHECK(io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16));

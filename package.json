@@ -1,6 +1,6 @@
 {
   "name": "visual-spc-player",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Local SPC audio player and live SPC700 memory visualizer",
   "license": "MIT",
   "engines": { "node": ">=24" },

@@ -40,8 +40,9 @@ function(spc_test_warnings target)
     endif()
 endfunction()
 
-add_library(spc_spectrum_core STATIC spectrum/spectrum.c
+set(SPC_SPECTRUM_SOURCES spectrum/spectrum.c
     vendor/kissfft/kiss_fft.c vendor/kissfft/kiss_fftr.c)
+add_library(spc_spectrum_core STATIC ${SPC_SPECTRUM_SOURCES})
 target_include_directories(spc_spectrum_core PUBLIC . PRIVATE vendor/kissfft)
 if(NOT MSVC)
     target_link_libraries(spc_spectrum_core PUBLIC m)
@@ -50,16 +51,22 @@ endif()
 if(EMSCRIPTEN)
     add_executable(spc_spectrum spectrum/wasm_entry.c)
     target_link_libraries(spc_spectrum PRIVATE spc_spectrum_core)
-    set_target_properties(spc_spectrum PROPERTIES OUTPUT_NAME "spc_spectrum" SUFFIX ".wasm"
+    add_executable(spc_spectrum_simd spectrum/wasm_entry.c ${SPC_SPECTRUM_SOURCES})
+    target_include_directories(spc_spectrum_simd PRIVATE vendor/kissfft)
+    target_compile_options(spc_spectrum_simd PRIVATE -msimd128)
+    target_link_options(spc_spectrum_simd PRIVATE -msimd128)
+    set_target_properties(spc_spectrum spc_spectrum_simd PROPERTIES SUFFIX ".wasm"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../public")
     if(EMSCRIPTEN_VERSION VERSION_LESS "3.1.27")
         set(SPC_SPECTRUM_STACK "-sTOTAL_STACK=65536")
     else()
         set(SPC_SPECTRUM_STACK "-sSTACK_SIZE=65536")
     endif()
-    target_link_options(spc_spectrum PRIVATE --no-entry -sSTANDALONE_WASM=1
-        -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=2097152 ${SPC_SPECTRUM_STACK}
-        -sEXPORTED_FUNCTIONS=_spc_spectrum_configure,_spc_spectrum_reset,_spc_spectrum_input,_spc_spectrum_output,_spc_spectrum_push,_spc_spectrum_offset)
+    foreach(target spc_spectrum spc_spectrum_simd)
+        target_link_options(${target} PRIVATE --no-entry -sSTANDALONE_WASM=1
+            -sALLOW_MEMORY_GROWTH=0 -sINITIAL_MEMORY=2097152 ${SPC_SPECTRUM_STACK}
+            -sEXPORTED_FUNCTIONS=_spc_spectrum_configure,_spc_spectrum_reset,_spc_spectrum_input,_spc_spectrum_output,_spc_spectrum_push,_spc_spectrum_offset)
+    endforeach()
     add_executable(spc_core wasm_entry.cpp)
     target_link_libraries(spc_core PRIVATE spc_web_core)
     set_target_properties(spc_core PROPERTIES

@@ -4,7 +4,7 @@ import { artifactPath, browserLaunchOptions } from './browser-environment.mjs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { selectMemoryView, setLibraryOpen, installMemoryTools, readMemoryCanvas } from './browser-view-helpers.mjs';
+import { setAramOptionsOpen, selectMemoryView, setLibraryOpen, installMemoryTools, readMemoryCanvas } from './browser-view-helpers.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const browser = await chromium.launch(browserLaunchOptions);
 const image = new Uint8Array(0x10180);
@@ -89,10 +89,12 @@ try {
     assert.deepEqual(await waterfallPixel(page, 7), white);
     const before = await geometry(page);
     assert.equal(before.span, before.columns, '1:1 uses one byte per bucket and one pixel per bit');
-    await page.getByLabel('XOR changes only').uncheck(); await ready(page);
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('XOR changes only').uncheck(); await setAramOptionsOpen(page, false); await ready(page);
     assert.deepEqual(await geometry(page), before, 'XOR changes colors without changing pixel dimensions or address range');
     assert.deepEqual(await waterfallPixel(page, 0), white); // data bit 7 is always set
-    await page.getByLabel('XOR changes only').check(); await ready(page);
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('XOR changes only').check(); await setAramOptionsOpen(page, false); await ready(page);
     assert.deepEqual(await geometry(page), before);
     assert.match(await inspect(page, 8 * 8 + 7.5, 20.5), /Bit 0: 100\.0% changed/);
     await selectMemoryView(page, 'xor'); await page.getByRole('button', { name: '1:1', exact: true }).click(); await ready(page);
@@ -110,17 +112,20 @@ try {
 
     await inject(page, 'activity');
     await selectMemoryView(page, 'activity-bits');
-    await page.getByLabel('Show bits underneath').check(); await settle(page);
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('Show bits underneath').check(); await setAramOptionsOpen(page, false); await settle(page);
     assert.deepEqual(await mapPixel(page, 400, 200), [46, 162, 242, 255]);
     assert.deepEqual(await mapPixel(page, 403, 201), [39, 155, 235, 255]);
-    await page.getByLabel('Show bits underneath').uncheck(); await settle(page);
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('Show bits underneath').uncheck(); await setAramOptionsOpen(page, false); await settle(page);
     assert.deepEqual(await mapPixel(page, 400, 200), [42, 168, 255, 255]);
     assert.deepEqual(await mapPixel(page, 403, 201), [42, 168, 255, 255]);
     await page.getByRole('button', { name: 'Waterfall', exact: true }).click();
     await page.getByRole('button', { name: '1:1', exact: true }).click(); await ready(page);
     const activityGeometry = await geometry(page);
     assert.equal(activityGeometry.span, activityGeometry.columns);
-    await page.getByLabel('Show bits underneath').check(); await ready(page);
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('Show bits underneath').check(); await setAramOptionsOpen(page, false); await ready(page);
     assert.deepEqual(await geometry(page), activityGeometry);
     assert.deepEqual(await waterfallPixel(page, 0), [46, 162, 242, 255]);
     assert.deepEqual(await waterfallPixel(page, 7), [39, 155, 235, 255]);
@@ -135,20 +140,22 @@ try {
     assert.deepEqual(await waterfallPixel(page, 0), [46, 162, 242, 255]);
 
     await selectMemoryView(page, 'voice-activity');
-    await page.getByLabel('Show bytes underneath').uncheck();
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('Show bytes underneath').uncheck(); await setAramOptionsOpen(page, false);
     // Reconfigure after injecting into the paused history so retained bands rebuild.
     await inject(page, 'voice');
     await page.getByLabel('Waterfall time span').selectOption('2');
     await ready(page);
     assert.deepEqual(await waterfallPixel(page), [241, 245, 249, 255]);
     assert.match(await inspect(page, 8.5, 20.5), /DSP voices 1, 3/);
-    await page.getByRole('button', { name: 'Isolate voice 1', exact: true }).click(); await ready(page);
+    await page.getByRole('button', { name: 'Highlight voice 1', exact: true }).click(); await ready(page);
     assert.deepEqual(await waterfallPixel(page), [86, 180, 255, 255]);
     await page.getByRole('button', { name: 'Map', exact: true }).click();
     await page.getByRole('button', { name: 'Fit', exact: true }).click(); await settle(page);
     assert.deepEqual(await mapPixel(page, 100, 100), [86, 180, 255, 255]);
     await selectMemoryView(page, 'activity-bits');
-    await page.getByLabel('Show bits underneath').check();
+    await setAramOptionsOpen(page, true);
+    await page.getByLabel('Show bits underneath').check(); await setAramOptionsOpen(page, false);
     await page.getByLabel('Memory measurement').selectOption('data');
     assert.equal(await page.getByLabel('XOR changes only').isChecked(), true);
     await selectMemoryView(page, 'xor-bits');
@@ -162,9 +169,11 @@ try {
     assert.deepEqual([exported.settings.mode, exported.settings.dataUnit, exported.settings.dataXor, exported.settings.activityColor], ['data', 'bit', true, 'access']);
     await page.reload();
     assert.equal(await page.getByLabel('Memory measurement').inputValue(), 'data');
+    await setAramOptionsOpen(page, true);
     assert.equal(await page.locator('[aria-label="Data representation"]').getByRole('button', { name: 'Bit', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.equal(await page.getByLabel('XOR changes only').isChecked(), true);
     await page.getByLabel('Memory measurement').selectOption('activity');
+    await setAramOptionsOpen(page, true);
     assert.equal(await page.locator('[aria-label="Activity representation"]').getByRole('button', { name: 'Bit', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.equal(await page.getByLabel('Show bits underneath').isChecked(), true);
     await page.getByLabel('Memory measurement').selectOption('density');
@@ -176,6 +185,7 @@ try {
       await page.getByRole('button', { name: 'ARAM', exact: true }).click();
       assert.equal(await page.getByLabel('Memory measurement').inputValue(), legacy === 'entropy' ? 'density' : 'data');
       if (unit) {
+        await setAramOptionsOpen(page, true);
         assert.equal(await page.locator('[aria-label="Data representation"]').getByRole('button', { name: unit, exact: true }).getAttribute('aria-pressed'), 'true');
         assert.equal(await page.getByLabel('XOR changes only').isChecked(), xor);
       }

@@ -1,4 +1,6 @@
 #include "Spectrogram.h"
+#include "AnalysisKernels.h"
+#include "StereoBins.h"
 #include "kiss_fftr.h"
 #include "spectrum/spectrum.h"
 #include <algorithm>
@@ -7,6 +9,7 @@
 #include <new>
 namespace visual_spc {
 struct Spectrogram::Impl {
+    const AnalysisKernels& kernels = analysisKernels();
     unsigned fftSize, hopSize;
     std::vector<float> window, left, right, input, power, difference;
     std::vector<kiss_fft_cpx> output, leftOutput;
@@ -36,30 +39,15 @@ struct Spectrogram::Impl {
     ~Impl() { kiss_fftr_free(fft); }
     void clearInput() noexcept { write = available = sinceRow = 0; contiguous = false; }
     void transform(uint64_t frame) {
-        std::fill(power.begin(), power.end(), 0.0f);
         for (unsigned channel = 0; channel < 2; ++channel) {
             const auto& samples = channel ? right : left;
-            // Two contiguous spans avoid a variable integer division per sample
-            // and allow the baseline compiler to vectorize the window multiply.
             const unsigned tail = fftSize - write;
-            for (unsigned i = 0; i < tail; ++i)
-                input[i] = samples[write + i] * window[i];
-            for (unsigned i = tail; i < fftSize; ++i)
-                input[i] = samples[i - tail] * window[i];
-            kiss_fftr(fft, input.data(), output.data());
-            for (unsigned bin = 0; bin < output.size(); ++bin) {
-                const float scale = (bin == 0 || bin == fftSize / 2 ? 1.0f : 2.0f) / windowSum;
-                const auto real = output[bin].r * scale, imaginary = output[bin].i * scale;
-                power[bin] += (real * real + imaginary * imaginary) * 0.5f;
-                if (!channel) leftOutput[bin] = {real, imaginary};
-                else {
-                    const auto differenceReal = leftOutput[bin].r - real;
-                    const auto differenceImaginary = leftOutput[bin].i - imaginary;
-                    difference[bin] = (differenceReal * differenceReal +
-                        differenceImaginary * differenceImaginary) * 0.25f;
-                }
-            }
+            kernels.window(input.data(), samples.data() + write, window.data(), tail);
+            if (write) kernels.window(input.data() + tail, samples.data(), window.data() + tail, write);
+            kiss_fftr(fft, input.data(), channel ? output.data() : leftOutput.data());
         }
+        kernels.stereo({leftOutput.data(), output.data(), power.data(), difference.data(),
+            fftSize / 2 + 1, windowSum});
         if (sink) {
             sink(sinkContext, {generation, frame, segment, power, difference});
         } else {

@@ -1,13 +1,14 @@
 # Standalone HTML build
 
-`Visual-SPC-Player.html` is the portable build. Its interface, styles, SPC audio worklet, WebAssembly emulator, license notices, and native core build sources are embedded in that one file. It does not fetch application files from the internet.
+`Visual-SPC-Player.html` is the portable build. Its interface, styles, SPC audio worklet, WebAssembly playback and spectrum modules, license notices, and complete matching project source are embedded in that one file. It does not fetch application files from the internet.
 
 ## Open and use it
 
 1. Copy `Visual-SPC-Player.html` to the device that will run it.
 2. Open that file in a browser. Local-file AudioWorklet restrictions vary by browser; if audio initialization fails, try a Chromium-based browser or serve a production build over localhost or HTTPS.
 3. Choose an SPC file or folder. The music remains on the device.
-4. If the browser suspends audio, use **Resume audio**. If initialization fails, use **Retry audio initialization** after opening the file in a supported browser.
+4. Use the [workspace layout selector](workspace.md) to switch between Single, Analysis, Split, and Focus.
+5. If the browser suspends audio, use **Resume audio**. If initialization fails, use **Retry audio initialization** after opening the file in a supported browser.
 
 The normal `index.html` is the development entry page and still requires the local server. It is not the portable build.
 
@@ -33,6 +34,7 @@ The packager fails if the application has more than one main script or styleshee
 
 - Open the file directly from disk and confirm there are no missing application assets.
 - Select one SPC file, begin playback, pause, resume, and restart.
+- Switch layouts during playback and check that Split shares one time span between Waterfall and Spectrogram.
 - Confirm Change density updates and that Activity and Data support Byte and Bit representations, matching Activity backgrounds, voice colors, and Data XOR.
 - Open a nested folder library and navigate through its subfolders.
 - Save and restore settings. Export settings, change a setting, then import the exported file.

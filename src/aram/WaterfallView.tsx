@@ -25,6 +25,9 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
   const gesture = useRef<{ window: AddressWindow; x: number; midpoint?: number; distance?: number; moved: boolean } | null>(null);
   const stats = useRef({ count: 0, total: 0, max: 0, since: performance.now() });
   const oldColumns = useRef(0);
+  // Refresh estimates can fluctuate while the plot geometry stays fixed.
+  const budget = useRef(4);
+  budget.current = Math.min(4, 500 / (displayHz ?? 60));
   const pixelsPerBucket = isBitMode(mode) ? 8 : 1;
   const dpr = Math.max(1, globalThis.devicePixelRatio || 1);
   const columns = plotColumns(size.width * dpr / pixelsPerBucket), width = columns * pixelsPerBucket / dpr;
@@ -73,13 +76,14 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
       // for fallback instead of copying a second canvas into every frame.
       view.dispose(); renderer.current = null; setCanvasFallback(true); return;
     }
-    destination.width = Math.round(width * dpr); destination.height = height;
+    const pixelWidth = Math.round(width * dpr);
+    if (destination.width !== pixelWidth) destination.width = pixelWidth;
+    if (destination.height !== height) destination.height = height;
     destination.style.width = `${width}px`; destination.style.height = `${height / dpr}px`;
     destination.dataset.renderer = view.accelerated ? 'webgl2' : 'canvas2d';
     view.configure({ mode, voiceFilter, window, columns, height, framesPerBand: seconds * 32000 / height, palette, activityByteBackground: isActivityMode(mode) && activityByteBackground, sampling: waterfallSampling, temporal: waterfallTemporal, temporalMs: waterfallTemporalMs });
     selected.current = null; if (crosshair.current) crosshair.current.hidden = true;
     if (inspector.current) inspector.current.textContent = 'Hover or tap to inspect an address and time interval';
-    const budget = Math.min(4, 500 / (displayHz ?? 60));
     const showSelection = () => {
       const choice = selected.current;
       if (!choice || !crosshair.current || !inspector.current) return;
@@ -102,7 +106,7 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
     };
     work.port1.onmessage = () => {
       queued = false; if (stopped || history.latest()?.generation !== generation) return;
-      view.flush(Math.min(2, budget), false);
+      view.flush(Math.min(2, budget.current), false);
       if (!job.current) job.current = requestAnimationFrame(() => {
         job.current = 0; if (stopped) return;
         view.present(); finishPaint();
@@ -111,7 +115,7 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
     };
     const paint = (snapshot: Snapshot | null, live = false) => {
       if (snapshot && snapshot.generation !== generation) return;
-      const started = performance.now(); view.update(); view.flush(budget); finishPaint();
+      const started = performance.now(); view.update(); view.flush(budget.current); finishPaint();
       if (snapshot && live) { const elapsed = performance.now() - started; stats.current.count++; stats.current.total += elapsed; stats.current.max = Math.max(stats.current.max, elapsed); stream.draws++; }
       queueWork();
     };
@@ -124,7 +128,7 @@ export const WaterfallView = forwardRef<MemoryViewHandle, Props>(function Waterf
       stats.current = { count: 0, total: 0, max: 0, since: now }; updateInfo();
     }, 1000);
     return () => { stopped = true; work.port1.close(); work.port2.close(); off(); clearInterval(timer); if (job.current) cancelAnimationFrame(job.current); job.current = 0; };
-  }, [active, mode, voiceFilter, activityByteBackground, seconds, palette, stream, generation, history, columns, width, height, size.width, size.height, window, displayHz, onStats, onInfo, dpr, waterfallSampling, waterfallTemporal, waterfallTemporalMs, canvasFallback]);
+  }, [active, mode, voiceFilter, activityByteBackground, seconds, palette, stream, generation, history, columns, width, height, size.width, size.height, window, onStats, onInfo, dpr, waterfallSampling, waterfallTemporal, waterfallTemporalMs, canvasFallback]);
   useEffect(() => () => renderer.current?.dispose(), []);
   const localPoint = (event: React.PointerEvent<HTMLDivElement>) => { const rect = event.currentTarget.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top }; };
   const inspect = (point: { x: number; y: number }) => {

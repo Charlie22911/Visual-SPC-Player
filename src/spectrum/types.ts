@@ -44,6 +44,7 @@ export type SpectrumFrame = {
 
 export type SpectrumOptions = Pick<SpectrumSettings, 'fftSize' | 'hopSize'>;
 export type SpectrumStats = {
+  kernel: 'scalar' | 'simd' | null;
   active: boolean; epoch: number; analysed: number; dropped: number;
   pcmDropped: number; packets: number; delivered: number; errors: number;
 };

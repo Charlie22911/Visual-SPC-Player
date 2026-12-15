@@ -55,6 +55,7 @@ jobs:
             Visual-SPC-Player.html
             public/spc_core.wasm
             public/spc_spectrum.wasm
+            public/spc_spectrum_simd.wasm
             public/Visual-SPC-Player-source.zip
           if-no-files-found: error
 

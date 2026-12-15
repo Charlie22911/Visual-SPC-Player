@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
                 Timing* timing = frame >= 64 ? &timings[frame - 64] : nullptr;
                 if (timing) { context->Begin(timing->disjoint.Get()); context->End(timing->begin.Get()); }
                 const auto start = Clock::now();
-                map.upload(*current, previous.get(), current->access, *persistence, {}); map.draw(view, 0, false);
+                map.upload(*current, previous.get(), current->access, *persistence, {}, nullptr, mapInputs(view, false)); map.draw(view, 0, false);
                 D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
                 context->RSSetViewports(1, &viewport);
                 auto* renderTarget = targetView.Get(); context->OMSetRenderTargets(1, &renderTarget, nullptr);
